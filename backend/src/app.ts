@@ -61,6 +61,23 @@ export function createApp(deps: AppDependencies): Express {
     res.json(buildOpenApiSpec(deps.config.publicBaseUrl));
   });
 
+  app.get("/pay/:requestId", async (req, res) => {
+    try {
+      const record = await deps.db.getPaymentRequestById(req.params.requestId);
+      if (!record) {
+        res.status(404).type("html").send(payPage("Link not found", "Ask the fund agent for a new payment link."));
+        return;
+      }
+      if (record.status !== "pending") {
+        res.status(410).type("html").send(payPage("Link no longer active", `This payment link is ${record.status}. Ask the fund agent for a new one.`));
+        return;
+      }
+      res.redirect(302, record.checkoutUrl);
+    } catch (err) {
+      res.status(500).type("html").send(payPage("Something went wrong", (err as Error).message));
+    }
+  });
+
   app.get("/stripe/success", (_req, res) => {
     res
       .status(200)
@@ -95,4 +112,9 @@ export function createApp(deps: AppDependencies): Express {
   });
 
   return app;
+}
+
+function payPage(title: string, body: string): string {
+  const esc = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  return `<!doctype html><html><body style='font-family:sans-serif;max-width:480px;margin:64px auto;text-align:center'><h1>${esc(title)}</h1><p>${esc(body)}</p></body></html>`;
 }

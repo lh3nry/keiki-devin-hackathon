@@ -27,7 +27,7 @@ const TOOLS: ToolSpec[] = [
     name: "create_contribution_link",
     summary: "Create a Stripe test-mode payment link for a contribution",
     description:
-      "Returns a Stripe Checkout URL for the sender to contribute `amount_cents` (whole USD, at least $1). Send the URL only by direct message to the payer.",
+      "Returns `url`, a short payment link on the fund's own domain that opens Stripe test-mode Checkout for `amount_cents` (whole USD, at least $1). Send `url` exactly as returned, by direct message to the payer only (send_direct_message), never in the group.",
     properties: {
       amount_cents: { type: "integer", minimum: 100, description: "Amount in US cents, e.g. 2000 for $20." },
     },
