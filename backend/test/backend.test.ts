@@ -1,0 +1,372 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, it } from "node:test";
+import type Stripe from "stripe";
+import { createApp } from "../src/app.js";
+import { JsonFileDatabase, type Member } from "../src/db/index.js";
+import {
+  centsToMicroUsdc,
+  distributeHarvestYield,
+  validateTargetWeights,
+} from "../src/services/accounting.js";
+import { MockChainClient } from "../src/services/chain.js";
+import type { AppConfig } from "../src/services/config.js";
+import type { KeikiService } from "../src/services/keiki.js";
+import type { CheckoutSessionResult, StripeService } from "../src/services/stripe.js";
+
+class FakeStripeService implements StripeService {
+  readonly isConfigured = true;
+  private counter = 0;
+
+  async ensureCustomer(member: Member): Promise<string> {
+    return member.stripeCustomerId ?? `cus_fake_${member.id}`;
+  }
+
+  async createContributionCheckout(params: {
+    member: Member;
+    amountCents: number;
+    requestId: string;
+  }): Promise<CheckoutSessionResult> {
+    this.counter += 1;
+    const sessionId = `cs_test_${this.counter}`;
+    const customerId = await this.ensureCustomer(params.member);
+    return {
+      sessionId,
+      url: `https://checkout.stripe.com/pay/${sessionId}`,
+      customerId,
+    };
+  }
+
+  async createPortalSession(customerId: string): Promise<{ url: string }> {
+    return { url: `https://billing.stripe.com/session/${customerId}` };
+  }
+
+  constructWebhookEvent(rawBody: Buffer, signature: string): Stripe.Event {
+    if (signature !== "valid_sig") {
+      throw new Error("Bad signature");
+    }
+    return JSON.parse(rawBody.toString("utf8")) as Stripe.Event;
+  }
+}
+
+class FakeKeikiService implements KeikiService {
+  readonly isConfigured = true;
+  readonly notices: Array<{ conversationId: string; text: string }> = [];
+
+  async notifyAgent(conversationId: string, text: string) {
+    this.notices.push({ conversationId, text });
+    return { delivered: true, status: 200 };
+  }
+
+  verifyToolRequest(): boolean {
+    return true;
+  }
+}
+
+function makeTestConfig(dbFilePath: string): AppConfig {
+  return {
+    port: 0,
+    nodeEnv: "test",
+    publicBaseUrl: "http://localhost:3000",
+    dbDriver: "json",
+    dbFilePath,
+    stripeSuccessUrl: "https://example.com/success",
+    stripeCancelUrl: "https://example.com/cancel",
+    keikiApiBaseUrl: "https://api.onkeiki.com",
+    adminSenderIds: new Set(["admin_1"]),
+    chainMode: "mock",
+    sepoliaRpcUrl: "http://127.0.0.1:8545",
+    explorerTxBaseUrl: "https://sepolia.etherscan.io/tx/",
+    proposalThresholdBps: 5100,
+    proposalDeadlineHours: 24,
+    maxWeightShiftBps: 5000,
+  };
+}
+
+describe("JsonFileDatabase", () => {
+  it("persists data atomically to disk and reloads cleanly", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "gf-db-test-"));
+    const dbPath = path.join(tmpDir, "nested", "db.json");
+
+    try {
+      const db1 = new JsonFileDatabase(dbPath);
+      await db1.init();
+
+      // Concurrent writes should serialize cleanly via the write queue
+      const [alice, bob] = await Promise.all([
+        db1.upsertMember({ keikiSenderId: "u_alice", conversationId: "chat_1", displayName: "Alice" }),
+        db1.upsertMember({ keikiSenderId: "u_bob", conversationId: "chat_1", displayName: "Bob" }),
+      ]);
+      await db1.close();
+
+      // Reload from disk in a fresh instance
+      const db2 = new JsonFileDatabase(dbPath);
+      await db2.init();
+      const members = await db2.listMembers("chat_1");
+      assert.equal(members.length, 2);
+      assert.ok(members.some((m) => m.id === alice.id && m.displayName === "Alice"));
+      assert.ok(members.some((m) => m.id === bob.id && m.displayName === "Bob"));
+      await db2.close();
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Accounting rules", () => {
+  it("enforces 1:1 cents to micro-USDC conversion", () => {
+    assert.equal(centsToMicroUsdc(2000), 20_000_000n);
+    assert.equal(centsToMicroUsdc(100), 1_000_000n);
+    assert.throws(() => centsToMicroUsdc(0));
+    assert.throws(() => centsToMicroUsdc(-500));
+  });
+
+  it("validates weight allowlist, sum=10000, and max shift", () => {
+    const current = { USDC: 3334, USDT: 3333, USDS: 3333 };
+    assert.doesNotThrow(() =>
+      validateTargetWeights(current, { USDC: 2000, USDT: 3000, USDS: 5000 }, ["USDC", "USDT", "USDS"], 5000),
+    );
+    assert.throws(() =>
+      validateTargetWeights(current, { USDC: 5000, USDT: 5000, DAI: 0 }, ["USDC", "USDT", "USDS"], 5000),
+    );
+    assert.throws(() =>
+      validateTargetWeights(current, { USDC: 5000, USDT: 4000, USDS: 0 }, ["USDC", "USDT", "USDS"], 5000),
+    );
+    assert.throws(() =>
+      validateTargetWeights(current, { USDC: 0, USDT: 0, USDS: 10000 }, ["USDC", "USDT", "USDS"], 5000),
+    );
+  });
+
+  it("splits harvested yield pro-rata across members", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "gf-acct-test-"));
+    try {
+      const db = new JsonFileDatabase(path.join(tmpDir, "db.json"));
+      await db.init();
+      const alice = await db.upsertMember({ keikiSenderId: "alice", conversationId: "g1" });
+      const bob = await db.upsertMember({ keikiSenderId: "bob", conversationId: "g1" });
+      await db.updateMember(alice.id, { principalMicroUsdc: "75000000" }); // $75
+      await db.updateMember(bob.id, { principalMicroUsdc: "25000000" }); // $25
+
+      await distributeHarvestYield(db, 100_000_000n, 104_000_000n, "0xharv", "g1");
+
+      const aliceAfter = await db.getMemberById(alice.id);
+      const bobAfter = await db.getMemberById(bob.id);
+      assert.equal(aliceAfter?.accruedYieldMicroUsdc, "3000000"); // $3
+      assert.equal(bobAfter?.accruedYieldMicroUsdc, "1000000"); // $1
+      await db.close();
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("End-to-end HTTP flows", () => {
+  let tmpDir: string;
+  let server: http.Server;
+  let baseUrl: string;
+  let db: JsonFileDatabase;
+  let chain: MockChainClient;
+  let keiki: FakeKeikiService;
+
+  before(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "gf-e2e-test-"));
+    const dbPath = path.join(tmpDir, "db.json");
+    db = new JsonFileDatabase(dbPath);
+    await db.init();
+    chain = new MockChainClient();
+    keiki = new FakeKeikiService();
+    const stripe = new FakeStripeService();
+    const config = makeTestConfig(dbPath);
+
+    const app = createApp({ config, db, chain, stripe, keiki });
+    server = app.listen(0);
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Failed to bind test server");
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+  });
+
+  after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await db.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  async function postJson(route: string, body: unknown) {
+    const res = await fetch(`${baseUrl}${route}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, json: (await res.json()) as Record<string, any> };
+  }
+
+  it("serves /health", async () => {
+    const res = await fetch(`${baseUrl}/health`);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as Record<string, any>;
+    assert.equal(body.ok, true);
+    assert.equal(body.db, "json");
+    assert.equal(body.chain_mode, "mock");
+  });
+
+  it("runs contribution -> webhook (idempotent) -> allocate -> propose -> vote -> execute", async () => {
+    // 1. Alice creates a $60 contribution link
+    const linkAlice = await postJson("/tools/create_contribution_link", {
+      ctx: { channel: { userId: "alice", conversationId: "tg:group1", userName: "Alice" } },
+      input: { amount_cents: 6000 },
+    });
+    assert.equal(linkAlice.status, 200);
+    assert.ok(linkAlice.json.url.startsWith("https://checkout.stripe.com/"));
+
+    // 2. Bob creates a $40 contribution link
+    const linkBob = await postJson("/tools/create_contribution_link", {
+      ctx: { channel: { userId: "bob", conversationId: "tg:group1", userName: "Bob" } },
+      input: { amount_cents: 4000 },
+    });
+    assert.equal(linkBob.status, 200);
+
+    // 3. Stripe sends checkout.session.completed for Alice (and a duplicate!)
+    const aliceMember = await db.getMemberByKeikiSenderId("alice", "tg:group1");
+    const bobMember = await db.getMemberByKeikiSenderId("bob", "tg:group1");
+    assert.ok(aliceMember && bobMember);
+
+    const aliceEvent = {
+      id: "evt_alice_1",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: linkAlice.json.checkout_session_id,
+          amount_total: 6000,
+          payment_intent: "pi_alice_1",
+          metadata: {
+            member_id: aliceMember.id,
+            conversation_id: "tg:group1",
+            request_id: linkAlice.json.request_id,
+          },
+        },
+      },
+    };
+
+    const wh1 = await fetch(`${baseUrl}/stripe/webhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "stripe-signature": "valid_sig" },
+      body: JSON.stringify(aliceEvent),
+    });
+    assert.equal(wh1.status, 200);
+
+    const whDup = await fetch(`${baseUrl}/stripe/webhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "stripe-signature": "valid_sig" },
+      body: JSON.stringify(aliceEvent),
+    });
+    assert.equal(whDup.status, 200);
+    assert.equal(((await whDup.json()) as any).duplicate, true);
+
+    // Bob pays too
+    const whBob = await fetch(`${baseUrl}/stripe/webhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "stripe-signature": "valid_sig" },
+      body: JSON.stringify({
+        id: "evt_bob_1",
+        type: "checkout.session.completed",
+        data: {
+          object: {
+            id: linkBob.json.checkout_session_id,
+            amount_total: 4000,
+            payment_intent: "pi_bob_1",
+            metadata: {
+              member_id: bobMember.id,
+              conversation_id: "tg:group1",
+              request_id: linkBob.json.request_id,
+            },
+          },
+        },
+      }),
+    });
+    assert.equal(whBob.status, 200);
+    assert.equal(keiki.notices.length, 2);
+
+    // 4. List pending payments
+    const pending = await postJson("/tools/list_pending_payments", {
+      ctx: { channel: { conversationId: "tg:group1" } },
+    });
+    assert.equal(pending.status, 200);
+    assert.equal(pending.json.count, 2);
+    assert.equal(pending.json.total_amount_cents, 10000);
+
+    // 5. Allocate pending payments (mints 100 mUSDC 1:1)
+    const alloc = await postJson("/tools/allocate_pending_payments", {
+      ctx: { channel: { conversationId: "tg:group1" } },
+    });
+    assert.equal(alloc.status, 200);
+    assert.equal(alloc.json.allocated, true);
+    assert.equal(alloc.json.minted_micro_usdc, "100000000");
+    assert.equal(alloc.json.pool_total_usd, "$100.00");
+
+    // 6. Propose reallocation
+    const prop = await postJson("/tools/propose_reallocation", {
+      ctx: { channel: { userId: "alice", conversationId: "tg:group1" } },
+      input: {
+        targets: { USDC: 2000, USDT: 3000, USDS: 5000 },
+        rationale: "USDS simulated APR is 8% vs USDC 4.5%.",
+      },
+    });
+    assert.equal(prop.status, 200);
+    const proposalId = prop.json.proposal_id as string;
+
+    // Executing before vote passes MUST fail
+    const execEarly = await postJson("/tools/execute_reallocation", {
+      ctx: { channel: { conversationId: "tg:group1" } },
+      input: { proposal_id: proposalId },
+    });
+    assert.equal(execEarly.status, 409);
+
+    // Stranger cannot vote
+    const strangerVote = await postJson("/tools/record_vote", {
+      ctx: { channel: { userId: "stranger", conversationId: "tg:group1" } },
+      input: { proposal_id: proposalId, support: true },
+    });
+    assert.equal(strangerVote.status, 403);
+
+    // Alice (60% weight >= 51% threshold) votes yes -> proposal passes
+    const aliceVote = await postJson("/tools/record_vote", {
+      ctx: { channel: { userId: "alice", conversationId: "tg:group1" } },
+      input: { proposal_id: proposalId, support: true },
+    });
+    assert.equal(aliceVote.status, 200);
+    assert.equal(aliceVote.json.proposal_status, "passed");
+    assert.equal(aliceVote.json.tally.yes_bps, 6000);
+
+    // Execute passed proposal
+    const execOk = await postJson("/tools/execute_reallocation", {
+      ctx: { channel: { conversationId: "tg:group1" } },
+      input: { proposal_id: proposalId },
+    });
+    assert.equal(execOk.status, 200);
+    assert.equal(execOk.json.status, "executed");
+
+    // Verify vault state reflects new weights
+    const vaultState = await postJson("/tools/get_vault_state", {});
+    assert.equal(vaultState.status, 200);
+    const usds = vaultState.json.strategies.find((s: any) => s.symbol === "USDS");
+    assert.equal(usds.weight_bps, 5000);
+
+    // Admin-only set_mock_apy check
+    const nonAdminApy = await postJson("/tools/set_mock_apy", {
+      ctx: { channel: { userId: "alice", conversationId: "tg:group1" } },
+      input: { symbol: "USDS", apr_bps: 950 },
+    });
+    assert.equal(nonAdminApy.status, 403);
+
+    const adminApy = await postJson("/tools/set_mock_apy", {
+      ctx: { channel: { userId: "admin_1", conversationId: "tg:group1" } },
+      input: { symbol: "USDS", apr_bps: 950 },
+    });
+    assert.equal(adminApy.status, 200);
+    assert.equal(adminApy.json.apr_bps, 950);
+  });
+});
