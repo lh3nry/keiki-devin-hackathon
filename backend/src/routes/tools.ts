@@ -769,7 +769,11 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
       const senderId = ctx.senderId || ctx.conversationId;
       const memberSenderId = config.senderAliases[senderId] ?? senderId;
       const groupMemberships = (await db.listMembers())
-        .filter((m) => m.keikiSenderId === memberSenderId && m.conversationId !== ctx.conversationId)
+        .filter(
+          (m) =>
+            m.keikiSenderId === memberSenderId &&
+            ![ctx.conversationId, senderId, memberSenderId].includes(m.conversationId),
+        )
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
       const member = groupMemberships[0];
       if (!member) {

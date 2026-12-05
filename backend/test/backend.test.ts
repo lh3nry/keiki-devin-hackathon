@@ -385,6 +385,8 @@ describe("End-to-end HTTP flows", () => {
       });
     const direct = { phone: "+15550001111" };
 
+    // A newer 1:1 membership (e.g. from update_payment_method) must not be picked as the group
+    await db.upsertMember({ keikiSenderId: "+15550001111", conversationId: "+15550001111", displayName: "Henry" });
     const before = keiki.notices.length;
     const ok = await relay(direct, "I'm adding $50 next week");
     assert.equal(ok.status, 200);
