@@ -3,9 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "hardhat build",
+    "build": "hardhat build && npm run build:vyper",
+    "build:sol": "hardhat build",
+    "build:vyper": "node scripts/build-vyper.js",
     "test": "hardhat test",
-    "node": "hardhat node"
+    "node": "hardhat node",
+    "deploy:sepolia": "hardhat run scripts/deploy.ts --network sepolia",
+    "smoke:sepolia": "hardhat run scripts/smoke.ts --network sepolia"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-toolbox-viem": "^5.0.7",
