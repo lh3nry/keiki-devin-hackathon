@@ -384,10 +384,13 @@ export class ViemChainClient implements ChainClient {
     to?: `0x${string}`,
     minOutMicroUsdc?: bigint,
   ): Promise<ChainWithdrawResult> {
+    if (!to) {
+      throw new Error("Recipient wallet address (to) is required for live FundVault.withdraw.");
+    }
     const dep = this.requireDeployments();
     const publicClient = this.getPublicClient();
-    const { client: walletClient, account } = this.getWalletClient();
-    const recipient = to ?? account.address;
+    const { client: walletClient } = this.getWalletClient();
+    const recipient = to;
     const minOut = minOutMicroUsdc ?? (amountMicroUsdc * 9900n) / 10_000n;
 
     const txHash = await walletClient.writeContract({

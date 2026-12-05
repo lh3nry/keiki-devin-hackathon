@@ -759,6 +759,9 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
       if (!amountCents) {
         throw new HttpError(400, "Provide positive integer amount_cents or amountCents.");
       }
+      if (chain.mode === "live" && !parsed.data.to_address) {
+        throw new HttpError(400, "Provide recipient wallet to_address for live onchain payouts.");
+      }
 
       const members = await db.listMembers(ctx.conversationId);
       const poolTotal = totalPoolMicroUsdc(members);
@@ -823,6 +826,7 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
       res.json({
         status: "recorded",
         recipient,
+        to_address: parsed.data.to_address ?? null,
         amount_cents: amountCents,
         amount_usd: formatUsdFromCents(amountCents),
         amount_out_micro_usdc: chainRes.amountOutMicroUsdc,
