@@ -14,7 +14,7 @@ export type Confirmation = { confirmed: boolean; turn: string; reply: string };
 const defaultMembers = ["Alex", "Jordan", "Sam", "Taylor"];
 
 type LedgerState = {
-  group?: { name: string; members: string[] };
+  group?: { name: string; members: string[]; demoRoster: boolean };
   cash: Record<Pool, number>;
   payments: Payment[];
   pending?: { payment: Payment; turn: string };
@@ -39,15 +39,17 @@ export class MockLedger {
   }
 
   getGroup(name?: string, members?: string[]) {
-    if (!this.state.group) {
+    const { group, payments, expenses, pending, santa } = this.state;
+    const replaceDemo = members && group?.demoRoster && !payments.length && !expenses.length && !pending && !santa;
+    if (!this.state.group || replaceDemo) {
       const roster = (members ?? defaultMembers).map((person) => person.trim());
       if (roster.length < 2 || roster.some((person) => !person) ||
         new Set(roster.map((person) => person.toLowerCase())).size !== roster.length) {
         throw new Error("Provide at least two distinct group members.");
       }
-      this.state.group = { name: name ?? "Demo Group", members: roster };
+      this.state.group = { name: name ?? group?.name ?? "Demo Group", members: roster, demoRoster: members === undefined };
     }
-    return { ...this.state.group, members: [...this.state.group.members], currency: "USD", mock: true };
+    return { name: this.state.group.name, members: [...this.state.group.members], currency: "USD", mock: true };
   }
 
   private member(person: string) {

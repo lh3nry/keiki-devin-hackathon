@@ -90,6 +90,20 @@ test("a pending payment can be confirmed after Eve restores the session checkpoi
   assert.equal(getBalances.execute({}, second).balanceCents.fund, 3000);
 });
 
+test("a roster supplied after checking the demo group replaces only an unused roster", () => {
+  const ledger = new MockLedger();
+  assert.equal(ledger.getGroup().name, "Demo Group");
+  ledger.getBalances();
+  assert.deepEqual(ledger.getGroup("Trip", ["Mina", "Ivo"]).members, ["Mina", "Ivo"]);
+  const split = ledger.splitExpense("Cabin", "Mina", 1200, ["Mina", "Ivo"]);
+  assert.deepEqual(split.shares.map(({ person }) => person), ["Mina", "Ivo"]);
+  assert.deepEqual(ledger.getGroup("Other", ["Alex", "Sam"]).members, ["Mina", "Ivo"]);
+
+  const usedDemo = new MockLedger();
+  usedDemo.splitExpense("Cabin", "Alex", 1200, ["Alex", "Sam"]);
+  assert.deepEqual(usedDemo.getGroup("Trip", ["Mina", "Ivo"]).members, ["Alex", "Jordan", "Sam", "Taylor"]);
+});
+
 test("trip splits preserve the total in cents and compute net balances without moving cash", () => {
   const ledger = new MockLedger();
   ledger.getGroup("Trip", ["Alex", "Jordan", "Sam"]);
