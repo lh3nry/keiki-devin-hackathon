@@ -301,10 +301,30 @@ async function onPaymentSettled(
       console.warn("[stripe] could not read weights for recap:", (err as Error).message);
     }
     const text = `${name} added ${amount} to the fund. Pool is now ${formatUsdFromMicroUsdc(out.poolTotalMicroUsdc)} across ${contributors} member${contributors === 1 ? "" : "s"}${split} (simulated APYs, test mode). Tx: ${txUrl}`;
-    try {
-      await keiki.sendMessage(config.keikiGroupConversationId, text, `alloc-${out.allocation.id}`);
-    } catch (err) {
-      console.warn("[keiki] group recap failed:", (err as Error).message);
-    }
+    await postToGroup(keiki, config.keikiGroupConversationId, text, `alloc-${out.allocation.id}`);
+  }
+}
+
+/** Posts `text` in the group verbatim, or, where the messaging API cannot reach it (agent iMessage lines), asks the agent to post it. */
+export async function postToGroup(
+  keiki: KeikiService,
+  groupId: string,
+  text: string,
+  idempotencyKey: string,
+): Promise<void> {
+  try {
+    await keiki.sendMessage(groupId, text, idempotencyKey);
+    return;
+  } catch (err) {
+    console.warn("[keiki] group message failed, falling back to a notice:", (err as Error).message);
+  }
+  try {
+    const result = await keiki.notifyAgent(
+      groupId,
+      `Post this update in this group chat now, word for word: "${text}"`,
+    );
+    if (result.outcome === "unavailable") console.warn("[keiki] group recap notice unavailable for", groupId);
+  } catch (err) {
+    console.warn("[keiki] group recap failed:", (err as Error).message);
   }
 }
