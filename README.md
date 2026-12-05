@@ -249,36 +249,44 @@ docs/        flows, ABI/events, demo script
 
 ---
 
-## Group Payments prototype (Eve)
+## Group Payments mock prototype
 
-The existing Eve prototype is separate from the hosted design above. It simulates group funds, trip expenses, and Secret Santa. No money
-moves, no payment requests go out, and no orders are placed. Each conversation has
-its own mock ledger stored in Eve's workflow session state. Use only made-up names
-and amounts.
+This prototype uses the hosted loop and backend webhook layout above, with three
+separate Keiki agent configurations in `agent/hosted.ts`. It does not use real
+payment rails, contacts, orders, or an AI Gateway key.
+
+| Agent | Mock tools |
+| --- | --- |
+| Group Fund (reuse `f24e7c1d-88e6-4eb8-892a-107644f72d01`) | `get_group`, `record_contribution`, `get_balances`, `request_payment`, `send_payout` |
+| Group Trip | `get_group`, `split_expense`, `get_balances`, `request_payment` |
+| Secret Santa | `get_group`, `draw_secret_santa`, `request_payment`, `purchase_gift` |
+
+Each configuration enables group chats with mention-only replies. In the group
+thread the agent acts as concierge, and payment previews and confirmations happen
+only in a separate 1:1. The backend keeps each conversation's state separate; it
+does not link group and private ledgers or deliver Secret Santa assignments.
 
 ### Run locally
 
-Use Node.js 24 (`nvm use` if installed). Only when testing the existing Eve prototype with a model, copy
-`.env.example` to `.env` and set `AI_GATEWAY_API_KEY` in that untracked file.
-Eve uses Vercel AI Gateway with its default model, `openai/gpt-6-luna-fast`.
+Use Node.js 24 (`nvm use` if installed).
 
 ```sh
 npm ci
 npm run typecheck
 npm test
 npm run build
-npm run dev -- --no-ui --port 8787
 ```
 
-For the local text REPL, run `npm run dev` instead. The Keiki integration is
-in `agent/extensions/keiki.ts`. Keiki must be able to reach
-`https://<eve-host>/keiki/v1/dispatch` for test chat and Eval Studio. The route
-requires a Keiki signature; set `KEIKI_SIGNING_SECRET` only if a per-agent secret
-is configured.
-
-To link or refresh CLI settings for the existing agent in Henry's Organization,
-use `npx @onkeiki/cli init --framework eve --agent f24e7c1d-88e6-4eb8-892a-107644f72d01`
-after signing in to the right organization. Do not add a production channel.
+For a hosted hookup, run one backend instance per agent with its own persistent
+SQLite file and scenario (`fund`, `trip` or `santa`). Copy `.env.example` to the
+ignored `.env`, configure that agent's signing secret and run
+`node --env-file=.env dist/backend/server.js`. Register only the tools returned
+by `hostedConfig` for that scenario, using a public HTTPS origin. The endpoints
+require signed requests and take confirmation text and message identity only
+from the platform context, never from tool arguments. Before enabling live tools,
+verify that the deployed signed payload includes the conversation identity
+(`context.phone`) and, for 1:1s, `context.channel.isDirect`, `messageId` and
+`inboundText`. Payment calls reject missing 1:1 or message evidence.
 
 ### Mock conversations
 
@@ -292,7 +300,6 @@ action, reply `CONFIRM` only after checking the amount and recipient.
   paid $100 for. Split it equally and tell us who owes whom.” The shares add
   up to $100 and no payment action occurs.
 - **Secret Santa:** “Draw Secret Santa for Alex, Jordan, and Sam with a $25
-  limit. Keep the pairings private and record $25 from Alex for the gift pool.”
-  Confirm the contribution, then ask for a $20 mock purchase for Sam and a
-  handoff plan. Check that the purchase waits for its own confirmation and no
-  pairing is revealed in the thread.
+  limit. Keep the pairings private.” In a 1:1 ask for a $25 mock collection from
+  Alex. Check that the request waits for its own confirmation and that no pairing
+  is revealed in the group. A request does not fund the mock purchase pool.

@@ -1,36 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MockLedger } from "../agent/lib/ledger.ts";
-import recordContributionTool from "../agent/tools/record_contribution.ts";
-import requestPaymentTool from "../agent/tools/request_payment.ts";
-import sendPayoutTool from "../agent/tools/send_payout.ts";
-import purchaseGiftTool from "../agent/tools/purchase_gift.ts";
-import getBalancesTool from "../agent/tools/get_balances.ts";
-import drawSecretSantaTool from "../agent/tools/draw_secret_santa.ts";
-
-const eveContext = import.meta.resolve("eve/context");
-const { ContextContainer, contextStorage } = await import(new URL("../../context/container.js", eveContext));
-const { deserializeContext, serializeContext } = await import(new URL("../../context/serialize.js", eveContext));
+import { initialLedger, MockLedger } from "../backend/ledger.ts";
+import { tools } from "../backend/tools.ts";
 const sessions = new Map();
 
 function inSession(tool) {
   return {
     execute(input, ctx) {
-      if (!sessions.has(ctx.session.id)) sessions.set(ctx.session.id, new ContextContainer());
-      return contextStorage.run(sessions.get(ctx.session.id), () => tool.execute(input, ctx));
+      const state = structuredClone(sessions.get(ctx.thread) ?? initialLedger());
+      const result = tool.run(new MockLedger(state), input, ctx.turn);
+      sessions.set(ctx.thread, state);
+      return result;
     },
   };
 }
 
-const recordContribution = inSession(recordContributionTool);
-const requestPayment = inSession(requestPaymentTool);
-const sendPayout = inSession(sendPayoutTool);
-const purchaseGift = inSession(purchaseGiftTool);
-const getBalances = inSession(getBalancesTool);
-const drawSecretSanta = inSession(drawSecretSantaTool);
+const recordContribution = inSession(tools.record_contribution);
+const requestPayment = inSession(tools.request_payment);
+const sendPayout = inSession(tools.send_payout);
+const purchaseGift = inSession(tools.purchase_gift);
+const getBalances = inSession(tools.get_balances);
+const drawSecretSanta = inSession(tools.draw_secret_santa);
 
 function context(id, turn, reply, role = "user") {
-  return { session: { id, turn: { id: turn } }, messages: [{ role, content: reply }] };
+  return { thread: id, turn: { direct: true, id: turn, reply: role === "user" ? reply : "" } };
 }
 
 test("a payment tool requires a preview and a new human reply for the exact action", () => {
@@ -76,15 +69,15 @@ test("payment requests and gift purchases wait for confirmation and use the Sant
   assert.throws(() => purchaseGift.execute({ ...gift, confirmed: false }, confirmGift), /budget/);
 });
 
-test("a pending payment can be confirmed after Eve restores the session checkpoint", async () => {
+test("a pending payment can be confirmed after restoring serialized state", () => {
   const session = "checkpointed";
   const payment = { person: "Alex", amountCents: 3000, pool: "fund" };
   const first = context(session, "1", "Record $30");
   const second = context(session, "2", "CONFIRM");
   assert.equal(recordContribution.execute({ ...payment, confirmed: false }, first).status, "confirmation_required");
 
-  const checkpoint = JSON.stringify(serializeContext(sessions.get(session)));
-  sessions.set(session, await deserializeContext(JSON.parse(checkpoint)));
+  const checkpoint = JSON.stringify(sessions.get(session));
+  sessions.set(session, JSON.parse(checkpoint));
 
   assert.equal(recordContribution.execute({ ...payment, confirmed: true }, second).status, "recorded");
   assert.equal(getBalances.execute({}, second).balanceCents.fund, 3000);

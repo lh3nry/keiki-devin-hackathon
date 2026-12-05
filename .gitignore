@@ -1,4 +1,6 @@
 node_modules
+*.sqlite
+*.sqlite-*
 .env*
 !.env.example
 .eve

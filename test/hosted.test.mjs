@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { agents, hostedConfig } from "../agent/hosted.ts";
+import { createToolServer } from "../backend/server.ts";
+
+test("hosted agents enable mention-only group chats and attach just their scenario tools", () => {
+  const subsets = {
+    fund: ["get_group", "record_contribution", "get_balances", "request_payment", "send_payout"],
+    trip: ["get_group", "split_expense", "get_balances", "request_payment"],
+    santa: ["get_group", "draw_secret_santa", "request_payment", "purchase_gift"],
+  };
+  for (const [scenario, names] of Object.entries(subsets)) {
+    const config = hostedConfig(scenario, "https://tools.example.com");
+    assert.equal(config.harness, "flue");
+    assert.deepEqual(config.features, { groupChats: true, groupReplyMode: "mention" });
+    assert.deepEqual(config.tools.map(({ name }) => name), names);
+    assert.ok(config.tools.every((tool) => tool.webhookUrl === `https://tools.example.com/tools/${tool.name}`));
+    assert.match(config.systemPrompt, /later message in the same\s+private chat/);
+  }
+});
+
+test("signed webhook payment needs verified private context and survives a backend restart", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "mock-ledger-"));
+  const secret = "local-test-secret";
+  let server;
+  async function stop() {
+    if (server?.listening) {
+      const closed = once(server, "close");
+      server.close();
+      await closed;
+    }
+  }
+  t.after(async () => {
+    await stop();
+    await rm(dir, { recursive: true });
+  });
+  async function start() {
+    server = createToolServer(join(dir, "fund.sqlite"), secret, agents.fund.tools);
+    await once(server.listen(0, "127.0.0.1"), "listening");
+  }
+  const payment = { person: "Alex", amountCents: 3000, pool: "fund" };
+  const preview = { ...payment, confirmed: false };
+  const confirm = { ...payment, confirmed: true };
+  const first = { isDirect: true, messageId: "one", inboundText: "Record $30" };
+  const second = { isDirect: true, messageId: "two", inboundText: "CONFIRM" };
+  async function call(name, input, channel, { signed = true, phone = "test:dm", age = 0 } = {}) {
+    const body = JSON.stringify({ input, context: { phone, channel } });
+    const timestamp = String(Math.floor(Date.now() / 1000) - age);
+    const digest = createHmac("sha256", secret).update(timestamp + "." + body).digest("hex");
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/tools/${name}`, {
+      method: "POST", body,
+      headers: signed ? { "X-Keiki-Timestamp": timestamp, "X-Keiki-Signature": `sha256=${digest}` } : {},
+    });
+    return [response.status, await response.json()];
+  }
+
+  await start();
+  assert.equal((await call("record_contribution", preview, first, { signed: false }))[0], 401);
+  assert.equal((await call("record_contribution", preview, first, { age: 301 }))[0], 401);
+  assert.equal((await call("split_expense", {}, first))[0], 404);
+  for (const channel of [{ ...first, isDirect: false }, { ...first, isDirect: undefined }]) {
+    assert.match((await call("record_contribution", preview, channel))[1].error, /private 1:1/);
+  }
+  assert.equal((await call("record_contribution", preview, first))[1].status, "confirmation_required");
+  await stop();
+  await start();
+  assert.match((await call("record_contribution", confirm, { ...second, isDirect: false }))[1].error, /private 1:1/);
+  assert.match((await call("record_contribution", confirm, second, { phone: "test:other" }))[1].error, /preview/);
+  assert.equal((await call("record_contribution", confirm, second))[1].status, "recorded");
+  assert.match((await call("record_contribution", confirm, second))[1].error, /preview/);
+  assert.equal((await call("record_contribution", preview, first))[1].status, "confirmation_required");
+  assert.match((await call("record_contribution", confirm, second))[1].error, /preview/);
+  assert.equal((await call("get_balances", {}, second))[1].balanceCents.fund, 3000);
+});
+
+test("Secret Santa draw never returns the assignment list to the model", async () => {
+  const { MockLedger } = await import("../backend/ledger.ts");
+  const { tools } = await import("../backend/tools.ts");
+  assert.deepEqual(tools.draw_secret_santa.run(new MockLedger(), { budgetCents: 4000 }, { direct: false }), {
+    mock: true, budgetCents: 4000, participantCount: 4,
+  });
+});

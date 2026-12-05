@@ -1,5 +1,4 @@
 import { randomInt } from "node:crypto";
-import { defineState } from "eve/context";
 
 export const pools = ["fund", "santa"] as const;
 export type Pool = (typeof pools)[number];
@@ -13,10 +12,11 @@ export type Confirmation = { confirmed: boolean; turn: string; reply: string };
 
 const defaultMembers = ["Alex", "Jordan", "Sam", "Taylor"];
 
-type LedgerState = {
+export type LedgerState = {
   group?: { name: string; members: string[]; demoRoster: boolean };
   cash: Record<Pool, number>;
   payments: Payment[];
+  confirmedTurns: string[];
   pending?: { payment: Payment; turn: string };
   santa?: { budgetCents: number; assignments: { giver: string; recipient: string }[] };
   expenses: {
@@ -27,8 +27,8 @@ type LedgerState = {
   }[];
 };
 
-function initialLedger(): LedgerState {
-  return { cash: { fund: 0, santa: 0 }, payments: [], expenses: [] };
+export function initialLedger(): LedgerState {
+  return { cash: { fund: 0, santa: 0 }, payments: [], confirmedTurns: [], expenses: [] };
 }
 
 export class MockLedger {
@@ -141,13 +141,14 @@ export class MockLedger {
       this.state.pending = { payment: action, turn };
       return { mock: true, status: "confirmation_required", action, replyToConfirm: "CONFIRM" };
     }
-    if (!this.state.pending || this.state.pending.turn === turn ||
+    if (!this.state.pending || this.state.pending.turn === turn || this.state.confirmedTurns.includes(turn) ||
       !/^(?:confirm|yes)[.!]?$/i.test(reply.trim()) ||
       JSON.stringify(this.state.pending.payment) !== JSON.stringify(action)) {
       throw new Error("First preview this exact action, then wait for a separate confirmation in the thread.");
     }
 
     delete this.state.pending;
+    this.state.confirmedTurns.push(turn);
     switch (action.kind) {
       case "contribution":
         this.state.cash[action.pool] += amountCents;
@@ -162,16 +163,4 @@ export class MockLedger {
     this.state.payments.push(action);
     return { mock: true, status: "recorded", action: { ...action } };
   }
-}
-
-const ledgerState = defineState("group-payments.ledger", initialLedger);
-
-export function withLedger<T>(operation: (ledger: MockLedger) => T): T {
-  let result!: T;
-  ledgerState.update((current) => {
-    const next = structuredClone(current);
-    result = operation(new MockLedger(next));
-    return next;
-  });
-  return result;
 }
