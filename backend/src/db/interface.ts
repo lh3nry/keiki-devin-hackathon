@@ -12,6 +12,7 @@ import type {
   PaymentRequestStatus,
   PaymentStatus,
   Proposal,
+  ScenarioState,
   UpsertMemberInput,
   Vote,
 } from "./types.js";
@@ -85,4 +86,8 @@ export interface Database {
   // Stripe webhook idempotency
   hasProcessedStripeEvent(eventId: string): Promise<boolean>;
   markStripeEventProcessed(eventId: string, eventType: string): Promise<void>;
+
+  // Scenario state (Group Trip / Secret Santa roster, splits, draws, gift pool)
+  getScenarioState(conversationId: string): Promise<ScenarioState | null>;
+  saveScenarioState(conversationId: string, state: ScenarioState): Promise<void>;
 }

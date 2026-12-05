@@ -1,22 +1,31 @@
 import Stripe from "stripe";
-import type { Member } from "../db/index.js";
+import type { Member, ScenarioPool } from "../db/index.js";
 import type { AppConfig } from "./config.js";
 
 export interface CheckoutSessionResult {
   sessionId: string;
   url: string;
-  customerId: string;
+  customerId?: string;
+}
+
+export interface CreateCheckoutParams {
+  member: Member;
+  amountCents: number;
+  requestId: string;
+  agentId?: string;
+  pool?: ScenarioPool;
+  person?: string;
+  collect?: boolean;
+  title?: string;
+  description?: string;
+  attachCustomer?: boolean;
 }
 
 export interface StripeService {
   readonly isConfigured: boolean;
   readonly mode: "live" | "mock";
   ensureCustomer(member: Member): Promise<string>;
-  createContributionCheckout(params: {
-    member: Member;
-    amountCents: number;
-    requestId: string;
-  }): Promise<CheckoutSessionResult>;
+  createContributionCheckout(params: CreateCheckoutParams): Promise<CheckoutSessionResult>;
   createPortalSession(customerId: string): Promise<{ url: string }>;
   constructWebhookEvent(rawBody: Buffer, signature: string): Stripe.Event;
 }
@@ -67,18 +76,26 @@ export class LiveStripeService implements StripeService {
     return customer.id;
   }
 
-  async createContributionCheckout(params: {
-    member: Member;
-    amountCents: number;
-    requestId: string;
-  }): Promise<CheckoutSessionResult> {
+  async createContributionCheckout(params: CreateCheckoutParams): Promise<CheckoutSessionResult> {
     const stripe = this.requireStripe();
-    const customerId = await this.ensureCustomer(params.member);
+    const attachCustomer = params.attachCustomer !== false;
+    const customerId = attachCustomer ? await this.ensureCustomer(params.member) : undefined;
     const expiresAt = Math.floor(Date.now() / 1000) + 24 * 60 * 60;
+
+    const metadata: Record<string, string> = {
+      member_id: params.member.id,
+      keiki_sender_id: params.member.keikiSenderId,
+      conversation_id: params.member.conversationId,
+      request_id: params.requestId,
+    };
+    if (params.agentId) metadata.agent_id = params.agentId;
+    if (params.pool) metadata.pool = params.pool;
+    if (params.person) metadata.person = params.person;
+    if (params.collect !== undefined) metadata.collect = String(params.collect);
 
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
-      customer: customerId,
+      ...(customerId ? { customer: customerId } : {}),
       expires_at: expiresAt,
       success_url: this.successUrl,
       cancel_url: this.cancelUrl,
@@ -89,18 +106,15 @@ export class LiveStripeService implements StripeService {
             currency: "usd",
             unit_amount: params.amountCents,
             product_data: {
-              name: "Group Fund Contribution (Testnet)",
-              description: "1:1 mock USDC contribution to the group investment fund.",
+              name: params.title ?? "Group Fund Contribution (Testnet)",
+              description:
+                params.description ??
+                "1:1 mock USDC contribution to the group investment fund.",
             },
           },
         },
       ],
-      metadata: {
-        member_id: params.member.id,
-        keiki_sender_id: params.member.keikiSenderId,
-        conversation_id: params.member.conversationId,
-        request_id: params.requestId,
-      },
+      metadata,
     });
 
     if (!session.url) {
@@ -144,11 +158,7 @@ export class MockStripeService implements StripeService {
     return member.stripeCustomerId ?? `cus_mock_${member.id}`;
   }
 
-  async createContributionCheckout(params: {
-    member: Member;
-    amountCents: number;
-    requestId: string;
-  }): Promise<CheckoutSessionResult> {
+  async createContributionCheckout(params: CreateCheckoutParams): Promise<CheckoutSessionResult> {
     this.counter += 1;
     const sessionId = `cs_mock_${this.counter}`;
     const customerId = await this.ensureCustomer(params.member);

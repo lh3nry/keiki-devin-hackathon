@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { Router, type NextFunction, type Request, type Response } from "express";
 import { z } from "zod";
-import type { Database, ProposalStatus } from "../db/index.js";
+import type { Database, ProposalStatus, ScenarioPool } from "../db/index.js";
 import {
   applyExplicitHarvest,
   centsToMicroUsdc,
@@ -17,6 +17,14 @@ import {
 import { ChainTxError, type ChainClient } from "../services/chain.js";
 import type { AppConfig } from "../services/config.js";
 import type { KeikiService } from "../services/keiki.js";
+import {
+  computeTripNet,
+  drawSecretSanta,
+  getOrInitScenarioState,
+  getOrSetGroup,
+  purchaseSecretSantaGift,
+  splitTripExpense,
+} from "../services/scenarios.js";
 import type { StripeService } from "../services/stripe.js";
 
 export interface ToolsRouterDeps {
@@ -40,6 +48,7 @@ interface ToolContext {
   senderId: string;
   conversationId: string;
   displayName?: string;
+  agentId?: string;
   args: Record<string, unknown>;
 }
 
@@ -85,6 +94,15 @@ function extractToolContext(req: Request, requireSender = true): ToolContext {
     ? rawDisplayName.trim()
     : undefined;
 
+  const rawAgentId =
+    ctx.agentId ??
+    channel.agentId ??
+    body.agent_id ??
+    req.header("x-keiki-agent-id");
+  const agentId = typeof rawAgentId === "string" && rawAgentId.trim()
+    ? rawAgentId.trim()
+    : undefined;
+
   if (requireSender && !senderId) {
     throw new HttpError(400, "Missing sender identity (ctx.channel.userId or sender_id).");
   }
@@ -99,6 +117,7 @@ function extractToolContext(req: Request, requireSender = true): ToolContext {
     senderId,
     conversationId: conversationId || "default",
     displayName,
+    agentId,
     args: rawArgs as Record<string, unknown>,
   };
 }
@@ -185,6 +204,8 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         member,
         amountCents: parsed.data.amount_cents,
         requestId,
+        agentId: ctx.agentId,
+        pool: "fund",
       });
 
       if (!member.stripeCustomerId && session.customerId) {
@@ -195,6 +216,8 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         id: requestId,
         memberId: member.id,
         conversationId: ctx.conversationId,
+        agentId: ctx.agentId,
+        pool: "fund",
         amountCents: parsed.data.amount_cents,
         stripeCheckoutSessionId: session.sessionId,
         checkoutUrl: session.url,
@@ -237,7 +260,9 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
     "/list_pending_payments",
     asyncHandler(async (req, res) => {
       const ctx = extractToolContext(req, false);
-      const pending = await db.listPendingPayments(ctx.conversationId);
+      const pending = (await db.listPendingPayments(ctx.conversationId)).filter(
+        (p) => !p.pool || p.pool === "fund",
+      );
       const members = await db.listMembers(ctx.conversationId);
       const memberMap = new Map(members.map((m) => [m.id, m]));
 
@@ -267,7 +292,7 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
     "/allocate_pending_payments",
     asyncHandler(async (req, res) => {
       const ctx = extractToolContext(req, false);
-      // Claiming moves the payments to "allocating", so a concurrent or retried call cannot deposit them again.
+      // Claiming moves pending fund payments to "allocating", so a concurrent or retried call cannot deposit them again.
       const pending = await db.claimPendingPayments(ctx.conversationId);
       if (pending.length === 0) {
         res.json({
@@ -710,6 +735,479 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         tx_hash: result.txHash,
         explorer_url: `${config.explorerTxBaseUrl}${result.txHash}`,
       });
+    }),
+  );
+
+  // 11. send_payout (Group Fund withdrawal via FundVault.withdraw)
+  const payoutLocks = new Map<string, Promise<void>>();
+  async function withPayoutLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = payoutLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => next);
+    payoutLocks.set(key, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (payoutLocks.get(key) === tail) {
+        payoutLocks.delete(key);
+      }
+    }
+  }
+
+  const sendPayoutSchema = z.object({
+    person: z.string().trim().min(1).max(80).optional(),
+    recipient: z.string().trim().min(1).max(80).optional(),
+    amount_cents: z.number().int().positive().optional(),
+    amountCents: z.number().int().positive().optional(),
+    to_address: z
+      .string()
+      .regex(/^0x[0-9a-fA-F]{40}$/, "to_address must be a valid 0x address.")
+      .optional(),
+    confirmed: z.boolean().optional(),
+  });
+
+  router.post(
+    "/send_payout",
+    asyncHandler(async (req, res) => {
+      const ctx = extractToolContext(req, false);
+      const parsed = sendPayoutSchema.safeParse(ctx.args);
+      if (!parsed.success) {
+        throw new HttpError(400, parsed.error.issues[0]?.message ?? "Invalid send_payout payload.");
+      }
+
+      const recipient = parsed.data.person ?? parsed.data.recipient ?? ctx.displayName ?? ctx.senderId;
+      const amountCents = parsed.data.amount_cents ?? parsed.data.amountCents;
+      if (!recipient) {
+        throw new HttpError(400, "Provide person or recipient.");
+      }
+      if (!amountCents) {
+        throw new HttpError(400, "Provide positive integer amount_cents or amountCents.");
+      }
+      if (chain.mode === "live" && !parsed.data.to_address) {
+        throw new HttpError(400, "Provide recipient wallet to_address for live onchain payouts.");
+      }
+
+      if (parsed.data.confirmed === false) {
+        const members = await db.listMembers(ctx.conversationId);
+        const poolTotal = totalPoolMicroUsdc(members);
+        const requestedMicro = centsToMicroUsdc(amountCents);
+        if (requestedMicro > poolTotal) {
+          throw new HttpError(
+            400,
+            `Requested payout (${formatUsdFromCents(amountCents)}) exceeds fund balance (${formatUsdFromMicroUsdc(poolTotal)}).`,
+          );
+        }
+        res.json({
+          status: "confirmation_required",
+          action: {
+            kind: "payout",
+            person: recipient,
+            amount_cents: amountCents,
+            amount_usd: formatUsdFromCents(amountCents),
+          },
+          fund_balance_usd: formatUsdFromMicroUsdc(poolTotal),
+          reply_to_confirm: "CONFIRM",
+        });
+        return;
+      }
+
+      const payload = await withPayoutLock(ctx.conversationId, async () => {
+        const members = await db.listMembers(ctx.conversationId);
+        const poolTotal = totalPoolMicroUsdc(members);
+        const requestedMicro = centsToMicroUsdc(amountCents);
+        if (requestedMicro > poolTotal) {
+          throw new HttpError(
+            400,
+            `Requested payout (${formatUsdFromCents(amountCents)}) exceeds fund balance (${formatUsdFromMicroUsdc(poolTotal)}).`,
+          );
+        }
+
+        const chainRes = await chain.withdraw(
+          requestedMicro,
+          parsed.data.to_address as `0x${string}` | undefined,
+        );
+        const valueBefore = BigInt(chainRes.valueBeforeMicroUsdc);
+        await reconcilePreOpHarvest(db, valueBefore, chainRes.txHash, ctx.conversationId);
+
+        // Deduct payout pro-rata across active members in this conversation
+        const refreshedMembers = await db.listMembers(ctx.conversationId);
+        const refreshedTotal = totalPoolMicroUsdc(refreshedMembers);
+        if (refreshedTotal > 0n) {
+          let remaining = requestedMicro;
+          const active = refreshedMembers.filter((m) => memberTotalMicroUsdc(m) > 0n);
+          for (let i = 0; i < active.length; i++) {
+            const m = active[i];
+            const mTotal = memberTotalMicroUsdc(m);
+            const deduction =
+              i === active.length - 1 ? remaining : (requestedMicro * mTotal) / refreshedTotal;
+            remaining -= deduction;
+
+            const curYield = BigInt(m.accruedYieldMicroUsdc);
+            const curPrincipal = BigInt(m.principalMicroUsdc);
+            const fromYield = deduction <= curYield ? deduction : curYield;
+            const fromPrincipal = deduction - fromYield;
+            await db.updateMember(m.id, {
+              accruedYieldMicroUsdc: (curYield - fromYield).toString(),
+              principalMicroUsdc: (curPrincipal > fromPrincipal ? curPrincipal - fromPrincipal : 0n).toString(),
+            });
+          }
+        }
+
+        await db.setLastOnchainNav(chainRes.valueAfterMicroUsdc);
+        const updatedMembers = await db.listMembers(ctx.conversationId);
+        const remainingPool = totalPoolMicroUsdc(updatedMembers);
+
+        return {
+          status: "recorded",
+          recipient,
+          to_address: parsed.data.to_address ?? null,
+          amount_cents: amountCents,
+          amount_usd: formatUsdFromCents(amountCents),
+          amount_out_micro_usdc: chainRes.amountOutMicroUsdc,
+          amount_out_usd: formatUsdFromMicroUsdc(BigInt(chainRes.amountOutMicroUsdc)),
+          remaining_pool_micro_usdc: remainingPool.toString(),
+          remaining_pool_usd: formatUsdFromMicroUsdc(remainingPool),
+          tx_hash: chainRes.txHash,
+          explorer_url: `${config.explorerTxBaseUrl}${chainRes.txHash}`,
+        };
+      });
+
+      res.json(payload);
+    }),
+  );
+
+  // 12. get_group (shared roster for Group Fund, Group Trip, Secret Santa)
+  const getGroupSchema = z.object({
+    name: z.string().trim().min(1).max(80).optional(),
+    members: z.array(z.string().trim().min(1).max(80)).min(2).max(30).optional(),
+  });
+
+  router.post(
+    "/get_group",
+    asyncHandler(async (req, res) => {
+      const ctx = extractToolContext(req, false);
+      const parsed = getGroupSchema.safeParse(ctx.args);
+      if (!parsed.success) {
+        throw new HttpError(400, parsed.error.issues[0]?.message ?? "Invalid get_group payload.");
+      }
+      try {
+        const group = await getOrSetGroup(
+          db,
+          ctx.conversationId,
+          parsed.data.name,
+          parsed.data.members,
+        );
+        res.json(group);
+      } catch (err) {
+        throw new HttpError(400, (err as Error).message);
+      }
+    }),
+  );
+
+  // 13. get_balances (combined Fund, Santa pool, and Group Trip net balances)
+  router.post(
+    "/get_balances",
+    asyncHandler(async (req, res) => {
+      const ctx = extractToolContext(req, false);
+      const [members, scenario, payments] = await Promise.all([
+        db.listMembers(ctx.conversationId),
+        getOrInitScenarioState(db, ctx.conversationId),
+        db.listPayments(ctx.conversationId),
+      ]);
+      const fundPoolMicro = totalPoolMicroUsdc(members);
+      const fundPoolCents = Number(fundPoolMicro / 10_000n);
+
+      res.json({
+        balance_cents: {
+          fund: fundPoolCents,
+          santa: scenario.santaPoolCents,
+        },
+        fund_pool_micro_usdc: fundPoolMicro.toString(),
+        fund_pool_usd: formatUsdFromMicroUsdc(fundPoolMicro),
+        santa_pool_cents: scenario.santaPoolCents,
+        santa_pool_usd: formatUsdFromCents(scenario.santaPoolCents),
+        trip_net: computeTripNet(scenario),
+        expenses: scenario.expenses,
+        gifts: scenario.gifts,
+        payments: payments.map((p) => ({
+          id: p.id,
+          pool: p.pool ?? "fund",
+          person: p.person,
+          amount_cents: p.amountCents,
+          amount_usd: formatUsdFromCents(p.amountCents),
+          status: p.status,
+        })),
+      });
+    }),
+  );
+
+  // 14. split_expense (Group Trip equal cent-accurate split)
+  const splitExpenseSchema = z.object({
+    description: z.string().trim().min(1).max(80),
+    paidBy: z.string().trim().min(1).max(80).optional(),
+    paid_by: z.string().trim().min(1).max(80).optional(),
+    amountCents: z.number().int().positive().optional(),
+    amount_cents: z.number().int().positive().optional(),
+    participants: z.array(z.string().trim().min(1).max(80)).min(1).max(30),
+  });
+
+  router.post(
+    "/split_expense",
+    asyncHandler(async (req, res) => {
+      const ctx = extractToolContext(req, false);
+      const parsed = splitExpenseSchema.safeParse(ctx.args);
+      if (!parsed.success) {
+        throw new HttpError(400, parsed.error.issues[0]?.message ?? "Invalid split_expense payload.");
+      }
+      const paidBy = parsed.data.paidBy ?? parsed.data.paid_by;
+      const amountCents = parsed.data.amountCents ?? parsed.data.amount_cents;
+      if (!paidBy || !amountCents) {
+        throw new HttpError(400, "Provide paidBy/paid_by and positive integer amountCents/amount_cents.");
+      }
+      try {
+        const expense = await splitTripExpense(db, ctx.conversationId, {
+          description: parsed.data.description,
+          paidBy,
+          amountCents,
+          participants: parsed.data.participants,
+        });
+        res.json({
+          id: expense.id,
+          description: expense.description,
+          paid_by: expense.paidBy,
+          amount_cents: expense.amountCents,
+          amount_usd: formatUsdFromCents(expense.amountCents),
+          shares: expense.shares.map((s) => ({
+            person: s.person,
+            amount_cents: s.amountCents,
+            amount_usd: formatUsdFromCents(s.amountCents),
+          })),
+        });
+      } catch (err) {
+        throw new HttpError(400, (err as Error).message);
+      }
+    }),
+  );
+
+  // 15. draw_secret_santa (derangement draw; never returns pairings)
+  const drawSantaSchema = z.object({
+    budgetCents: z.number().int().positive().optional(),
+    budget_cents: z.number().int().positive().optional(),
+  });
+
+  router.post(
+    "/draw_secret_santa",
+    asyncHandler(async (req, res) => {
+      const ctx = extractToolContext(req, false);
+      const parsed = drawSantaSchema.safeParse(ctx.args);
+      if (!parsed.success) {
+        throw new HttpError(400, parsed.error.issues[0]?.message ?? "Invalid draw_secret_santa payload.");
+      }
+      const budgetCents = parsed.data.budgetCents ?? parsed.data.budget_cents;
+      if (!budgetCents) {
+        throw new HttpError(400, "Provide positive integer budgetCents or budget_cents.");
+      }
+      try {
+        const result = await drawSecretSanta(db, ctx.conversationId, budgetCents);
+        res.json(result);
+      } catch (err) {
+        throw new HttpError(400, (err as Error).message);
+      }
+    }),
+  );
+
+  // 16. request_payment (reuses Stripe Checkout + webhook settlement across Fund, Trip, Santa)
+  const requestPaymentSchema = z.object({
+    person: z.string().trim().min(1).max(80),
+    payer_sender_id: z.string().trim().min(1).max(128).optional(),
+    amountCents: z.number().int().positive().optional(),
+    amount_cents: z.number().int().positive().optional(),
+    pool: z.enum(["fund", "santa", "trip"]).optional(),
+    collect: z.boolean().optional(),
+    confirmed: z.boolean().optional(),
+  });
+
+  router.post(
+    "/request_payment",
+    asyncHandler(async (req, res) => {
+      const ctx = extractToolContext(req, false);
+      const parsed = requestPaymentSchema.safeParse(ctx.args);
+      if (!parsed.success) {
+        throw new HttpError(400, parsed.error.issues[0]?.message ?? "Invalid request_payment payload.");
+      }
+      const amountCents = parsed.data.amountCents ?? parsed.data.amount_cents;
+      if (!amountCents) {
+        throw new HttpError(400, "Provide positive integer amountCents or amount_cents.");
+      }
+      if (amountCents < config.minContributionCents) {
+        throw new HttpError(
+          400,
+          `Minimum payment is ${formatUsdFromCents(config.minContributionCents)}.`,
+        );
+      }
+      if (amountCents > config.maxContributionCents) {
+        throw new HttpError(
+          400,
+          `Maximum payment is ${formatUsdFromCents(config.maxContributionCents)}.`,
+        );
+      }
+
+      const pool: ScenarioPool = parsed.data.pool ?? "fund";
+      const collect = parsed.data.collect ?? pool === "santa";
+      const person = parsed.data.person;
+
+      if (parsed.data.confirmed === false) {
+        res.json({
+          status: "confirmation_required",
+          action: {
+            kind: collect && pool === "santa" ? "santa_collection" : "payment_request",
+            person,
+            pool,
+            collect,
+            amount_cents: amountCents,
+            amount_usd: formatUsdFromCents(amountCents),
+          },
+          reply_to_confirm: "CONFIRM",
+        });
+        return;
+      }
+
+      const personLower = person.trim().toLowerCase();
+      const existingMembers = await db.listMembers(ctx.conversationId);
+      const matchedMember = parsed.data.payer_sender_id
+        ? existingMembers.find(
+            (m) =>
+              m.keikiSenderId.trim().toLowerCase() ===
+              parsed.data.payer_sender_id!.trim().toLowerCase(),
+          )
+        : existingMembers.find(
+            (m) =>
+              m.displayName?.trim().toLowerCase() === personLower ||
+              m.keikiSenderId.trim().toLowerCase() === personLower,
+          );
+      const isSelfRequest =
+        Boolean(ctx.senderId) &&
+        (ctx.displayName?.trim().toLowerCase() === personLower ||
+          ctx.senderId?.trim().toLowerCase() === personLower ||
+          (Boolean(parsed.data.payer_sender_id) &&
+            ctx.senderId?.trim().toLowerCase() === parsed.data.payer_sender_id?.trim().toLowerCase()));
+
+      const resolvedSenderId =
+        parsed.data.payer_sender_id ?? (isSelfRequest && ctx.senderId ? ctx.senderId : undefined);
+      if (
+        pool === "fund" &&
+        !resolvedSenderId &&
+        (!matchedMember || matchedMember.keikiSenderId.startsWith("member:"))
+      ) {
+        throw new HttpError(
+          400,
+          "Fund contributions require an existing member, self-request, or payer_sender_id so voting weight stays linked to the payer.",
+        );
+      }
+
+      const member =
+        matchedMember && !matchedMember.keikiSenderId.startsWith("member:")
+          ? matchedMember
+          : await db.upsertMember({
+              keikiSenderId: resolvedSenderId ?? `member:${personLower}`,
+              conversationId: ctx.conversationId,
+              displayName: person,
+            });
+
+      const titleByPool: Record<ScenarioPool, string> = {
+        fund: "Group Fund Contribution (Testnet)",
+        trip: `Group Trip Reimbursement — ${person} (Test Mode)`,
+        santa: `Secret Santa Pool Collection — ${person} (Test Mode)`,
+      };
+      const descByPool: Record<ScenarioPool, string> = {
+        fund: "1:1 mock USDC contribution to the group investment fund.",
+        trip: "Group trip expense reimbursement via Stripe test mode.",
+        santa: "Contribution to the group Secret Santa gift pool.",
+      };
+
+      const requestId = `preq_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+      const session = await stripe.createContributionCheckout({
+        member,
+        amountCents,
+        requestId,
+        agentId: ctx.agentId,
+        pool,
+        person,
+        collect,
+        title: titleByPool[pool],
+        description: descByPool[pool],
+        attachCustomer: isSelfRequest,
+      });
+
+      if (isSelfRequest && !member.stripeCustomerId && session.customerId) {
+        await db.updateMember(member.id, { stripeCustomerId: session.customerId });
+      }
+
+      const record = await db.createPaymentRequest({
+        id: requestId,
+        memberId: member.id,
+        conversationId: ctx.conversationId,
+        agentId: ctx.agentId,
+        pool,
+        person,
+        collect,
+        amountCents,
+        stripeCheckoutSessionId: session.sessionId,
+        checkoutUrl: session.url,
+        status: "pending",
+      });
+
+      res.json({
+        status: "checkout_created",
+        url: record.checkoutUrl,
+        request_id: record.id,
+        checkout_session_id: record.stripeCheckoutSessionId,
+        pool,
+        person,
+        collect,
+        amount_cents: record.amountCents,
+        amount_usd: formatUsdFromCents(record.amountCents),
+      });
+    }),
+  );
+
+  // 17. purchase_gift (Secret Santa gift purchase against settled Santa pool)
+  const purchaseGiftSchema = z.object({
+    person: z.string().trim().min(1).max(80),
+    item: z.string().trim().min(1).max(80),
+    amountCents: z.number().int().positive().optional(),
+    amount_cents: z.number().int().positive().optional(),
+    confirmed: z.boolean().optional(),
+  });
+
+  router.post(
+    "/purchase_gift",
+    asyncHandler(async (req, res) => {
+      const ctx = extractToolContext(req, false);
+      const parsed = purchaseGiftSchema.safeParse(ctx.args);
+      if (!parsed.success) {
+        throw new HttpError(400, parsed.error.issues[0]?.message ?? "Invalid purchase_gift payload.");
+      }
+      const amountCents = parsed.data.amountCents ?? parsed.data.amount_cents;
+      if (!amountCents) {
+        throw new HttpError(400, "Provide positive integer amountCents or amount_cents.");
+      }
+      try {
+        const result = await purchaseSecretSantaGift(db, ctx.conversationId, {
+          person: parsed.data.person,
+          item: parsed.data.item,
+          amountCents,
+          confirmed: parsed.data.confirmed,
+        });
+        res.json(result);
+      } catch (err) {
+        throw new HttpError(400, (err as Error).message);
+      }
     }),
   );
 

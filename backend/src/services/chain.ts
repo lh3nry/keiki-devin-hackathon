@@ -37,11 +37,20 @@ export interface ChainMutationResult {
   valueAfterMicroUsdc: string;
 }
 
+export interface ChainWithdrawResult extends ChainMutationResult {
+  amountOutMicroUsdc: string;
+}
+
 export interface ChainClient {
   readonly isConfigured: boolean;
   readonly mode: "live" | "mock";
   getVaultState(): Promise<VaultState>;
   mintAndDeposit(amountMicroUsdc: bigint): Promise<ChainMutationResult>;
+  withdraw(
+    amountMicroUsdc: bigint,
+    to?: `0x${string}`,
+    minOutMicroUsdc?: bigint,
+  ): Promise<ChainWithdrawResult>;
   harvest(): Promise<ChainMutationResult>;
   rebalanceToWeights(targetWeightsBps: Record<string, number>): Promise<ChainMutationResult>;
   setMockApr(symbolOrVault: string, aprBps: number): Promise<{ txHash: string; vault: string; aprBps: number }>;
@@ -74,10 +83,12 @@ const FUND_VAULT_ABI = parseAbi([
   "function allocations() external view returns ((address vault, address asset, int128 coinIndex, uint16 weightBps, uint8 decimals)[])",
   "function positions() external view returns (address[] vaults, uint256[] assets, uint256[] values)",
   "function deposit(uint256 amount) external returns (uint256 valueAfter)",
+  "function withdraw(uint256 amount, address to, uint256 minOut) external returns (uint256 amountOut)",
   "function harvest() external returns (uint256 valueAfter)",
   "function setWeights(uint16[] weightsBps) external",
   "function rebalance() external",
   "event Deposited(address indexed from, uint256 amount, uint256 valueBefore, uint256 valueAfter)",
+  "event Withdrawn(address indexed to, uint256 requested, uint256 amountOut, uint256 valueBefore, uint256 valueAfter)",
   "event Harvested(uint256 valueBefore, uint256 valueAfter)",
   "event Rebalanced(uint256 valueBefore, uint256 valueAfter)",
 ]);
@@ -404,6 +415,48 @@ export class ViemChainClient implements ChainClient {
 
     return { txHash, vault: vaultAddress, aprBps };
   }
+
+  async withdraw(
+    amountMicroUsdc: bigint,
+    to?: `0x${string}`,
+    minOutMicroUsdc?: bigint,
+  ): Promise<ChainWithdrawResult> {
+    if (!to) {
+      throw new Error("Recipient wallet address (to) is required for live FundVault.withdraw.");
+    }
+    const dep = this.requireDeployments();
+    const publicClient = this.getPublicClient();
+    const { client: walletClient } = this.getWalletClient();
+    const recipient = to;
+    const minOut = minOutMicroUsdc ?? (amountMicroUsdc * 9900n) / 10_000n;
+
+    const txHash = await walletClient.writeContract({
+      address: dep.fundVault,
+      abi: FUND_VAULT_ABI,
+      functionName: "withdraw",
+      args: [amountMicroUsdc, recipient, minOut],
+    });
+    const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
+    if (receipt.status !== "success") {
+      throw new Error(`FundVault.withdraw transaction reverted (${txHash})`);
+    }
+
+    const logs = parseEventLogs({
+      abi: FUND_VAULT_ABI,
+      logs: receipt.logs,
+      eventName: "Withdrawn",
+    });
+    const evt = logs[0];
+    if (!evt) {
+      throw new Error(`FundVault.withdraw succeeded without emitting Withdrawn event (${txHash})`);
+    }
+    return {
+      txHash,
+      amountOutMicroUsdc: evt.args.amountOut.toString(),
+      valueBeforeMicroUsdc: evt.args.valueBefore.toString(),
+      valueAfterMicroUsdc: evt.args.valueAfter.toString(),
+    };
+  }
 }
 
 /**
@@ -502,6 +555,32 @@ export class MockChainClient implements ChainClient {
     this.syncPositions();
     return {
       txHash: this.nextTxHash(),
+      valueBeforeMicroUsdc: valueBefore.toString(),
+      valueAfterMicroUsdc: this.totalValue.toString(),
+    };
+  }
+
+  async withdraw(
+    amountMicroUsdc: bigint,
+    _to?: `0x${string}`,
+    minOutMicroUsdc?: bigint,
+  ): Promise<ChainWithdrawResult> {
+    const valueBefore = this.totalValue + this.pendingYieldBonus;
+    this.pendingYieldBonus = 0n;
+    const requested = amountMicroUsdc > valueBefore ? valueBefore : amountMicroUsdc;
+    if (requested <= 0n) {
+      throw new Error("FundVault has zero withdrawable balance.");
+    }
+    const fee = (requested * BigInt(this.swapFeeBps)) / 10_000n;
+    const amountOut = requested - fee;
+    if (minOutMicroUsdc !== undefined && amountOut < minOutMicroUsdc) {
+      throw new Error("Insufficient withdrawal output after slippage.");
+    }
+    this.totalValue = valueBefore - requested;
+    this.syncPositions();
+    return {
+      txHash: this.nextTxHash(),
+      amountOutMicroUsdc: amountOut.toString(),
       valueBeforeMicroUsdc: valueBefore.toString(),
       valueAfterMicroUsdc: this.totalValue.toString(),
     };
