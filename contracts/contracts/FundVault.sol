@@ -46,6 +46,7 @@ contract FundVault is AccessControl {
     event Deposited(address indexed from, uint256 amount, uint256 valueBefore, uint256 valueAfter);
     event Withdrawn(address indexed to, uint256 requested, uint256 amountOut, uint256 valueBefore, uint256 valueAfter);
     event Rebalanced(uint256 valueBefore, uint256 valueAfter);
+    event Harvested(uint256 valueBefore, uint256 valueAfter);
 
     error CoinNotInPool(address coin);
     error VaultExists(address vault);
@@ -127,18 +128,21 @@ contract FundVault is AccessControl {
         uint256 n = _allocations.length;
         for (uint256 i; i < n; ++i) {
             Allocation memory a = _allocations[i];
-            uint256 value = _toBase(a, _position(a));
-            _divest(a, value * amount / valueBefore);
+            _divest(a, _toBase(a, _position(a)) * amount / valueBefore);
         }
-        if (idle > 0) {
-            uint256 idleShare = idle * amount / valueBefore;
-            amountOut = baseAsset.balanceOf(address(this)) - idle + idleShare;
-        } else {
-            amountOut = baseAsset.balanceOf(address(this));
-        }
+        amountOut = baseAsset.balanceOf(address(this)) - idle + idle * amount / valueBefore;
         if (amountOut < minOut) revert InsufficientOutput(amountOut, minOut);
         baseAsset.safeTransfer(to, amountOut);
         emit Withdrawn(to, amount, amountOut, valueBefore, totalValue());
+    }
+
+    /// @notice Books pending yield on every vault without moving funds, so the off-chain ledger can
+    /// record accrual between deposits and withdrawals. Permissionless.
+    function harvest() external returns (uint256 valueAfter) {
+        uint256 valueBefore = totalValue();
+        harvester.harvest();
+        valueAfter = totalValue();
+        emit Harvested(valueBefore, valueAfter);
     }
 
     /// @notice Moves holdings to the current target weights.

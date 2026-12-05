@@ -90,6 +90,10 @@ export interface DefiDeployment {
 }
 
 export interface DeployOptions {
+  /** Yearn V3 VaultFactory to use (defaults to the official Sepolia v3.1.0 factory). */
+  yearnVaultFactory?: Address;
+  /** Curve StableSwap-NG factory to use (defaults to the official Sepolia factory). */
+  curveStableSwapNGFactory?: Address;
   /** Resume from a previous (partial) deployment. */
   state?: DefiDeployment;
   /** Called after every completed step. */
@@ -109,8 +113,8 @@ export async function deployDefi(viem: Viem, opts: DeployOptions = {}): Promise<
   const s: DefiDeployment = opts.state ?? {
     chainId: await publicClient.getChainId(),
     deployer,
-    yearnVaultFactory: YEARN_VAULT_FACTORY,
-    curveStableSwapNGFactory: CURVE_STABLESWAP_NG_FACTORY,
+    yearnVaultFactory: opts.yearnVaultFactory ?? YEARN_VAULT_FACTORY,
+    curveStableSwapNGFactory: opts.curveStableSwapNGFactory ?? CURVE_STABLESWAP_NG_FACTORY,
     tokens: {},
   };
   const save = async () => opts.save?.(s);
@@ -142,7 +146,7 @@ export async function deployDefi(viem: Viem, opts: DeployOptions = {}): Promise<
     if (!info.vault) {
       const receipt = await send(
         await wallet.writeContract({
-          address: YEARN_VAULT_FACTORY,
+          address: s.yearnVaultFactory,
           abi: yearnFactoryAbi,
           functionName: "deploy_new_vault",
           args: [info.address, `Yearn Mock ${t.symbol} Vault`, `yv${t.symbol}`, deployer, 0n],
@@ -175,7 +179,7 @@ export async function deployDefi(viem: Viem, opts: DeployOptions = {}): Promise<
   if (!s.curvePool) {
     await send(
       await wallet.writeContract({
-        address: CURVE_STABLESWAP_NG_FACTORY,
+        address: s.curveStableSwapNGFactory,
         abi: curveFactoryAbi,
         functionName: "deploy_plain_pool",
         args: [
@@ -194,7 +198,7 @@ export async function deployDefi(viem: Viem, opts: DeployOptions = {}): Promise<
       }),
     );
     const pool = await publicClient.readContract({
-      address: CURVE_STABLESWAP_NG_FACTORY,
+      address: s.curveStableSwapNGFactory,
       abi: curveFactoryAbi,
       functionName: "find_pool_for_coins",
       args: [coins[0], coins[1]],
