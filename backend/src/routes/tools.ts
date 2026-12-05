@@ -108,9 +108,9 @@ function extractToolContext(req: Request, requireSender = true): ToolContext {
   };
 }
 
-function asyncHandler(fn: (req: Request, res: Response) => Promise<void>) {
+function asyncHandler(fn: (req: Request, res: Response) => Promise<void>, passThrough = false) {
   return (req: Request, res: Response, next: NextFunction) => {
-    fn(req, res).catch(next);
+    fn(req, res).then(() => passThrough && next(), next);
   };
 }
 
@@ -144,9 +144,37 @@ const setMockApySchema = z
     message: "Provide strategy, symbol, or vault.",
   });
 
+const relayToGroupSchema = z.object({
+  text: z
+    .string()
+    .trim()
+    .min(1, "Nothing to relay: the text is empty.")
+    .max(500, "Relay text must be 500 characters or fewer; shorten it."),
+});
+
+const RELAY_RATE_LIMIT_MS = 60_000;
+
+type RelayEnvelope = { internal?: boolean; agentId?: string; channel?: { isDirect?: boolean } };
+
+/** Notice the group turn acts on; the agent sometimes wraps the text itself, so that wrapper is dropped. */
+function relayNoticeText(name: string, text: string): string {
+  const names = [name, name.split(" ")[0]].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const wrapper = new RegExp(`^(?:${names.join("|")}) asked me to (?:pass on|tell [^:,]{0,20})[:,]\\s*`, "i");
+  const message = text.replace(wrapper, "");
+  return (
+    `Relay from ${name}, sent privately from their 1:1 chat; ${name} is not speaking in this conversation. ` +
+    `Post it to the group in one short third-person message crediting ${name}, and don't reply to ${name} or add anything: "${message}"`
+  );
+}
+
+function isGroupConversation(conversationId: string): boolean {
+  return conversationId.startsWith("imsg:chat:");
+}
+
 export function createToolsRouter(deps: ToolsRouterDeps): Router {
   const router = Router();
   const { config, db, chain, stripe, keiki } = deps;
+  const lastRelayAt = new Map<string, number>();
 
   // Temporary: shows which identity headers/body fields Keiki sends. Secrets are redacted.
   if (config.logToolRequests) {
@@ -154,7 +182,7 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
       const headers = Object.fromEntries(
         Object.entries(req.headers).map(([k, v]) => [
           k,
-          /^(authorization|x-keiki-secret|cookie)$/i.test(k) ? "<redacted>" : v,
+          /^(authorization|x-keiki-secret|x-orchid-api-key|cookie)$/i.test(k) ? "<redacted>" : v,
         ]),
       );
       console.log(`[tools] ${req.method} ${req.path} headers=${JSON.stringify(headers)} body=${JSON.stringify(req.body)}`);
@@ -170,6 +198,24 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
     }
     next();
   });
+
+  // Record which group each sender is in, so relay_to_group can find it from their 1:1 chat
+  router.use(
+    asyncHandler(async (req) => {
+      type Envelope = { channel?: { isDirect?: boolean } };
+      const body = (req.body ?? {}) as { ctx?: Envelope; context?: Envelope };
+      const ctx = extractToolContext(req, false);
+      const inGroup =
+        isGroupConversation(ctx.conversationId) || (body.ctx ?? body.context)?.channel?.isDirect === false;
+      if (inGroup && ctx.senderId) {
+        await db.upsertMember({
+          keikiSenderId: ctx.senderId,
+          conversationId: ctx.conversationId,
+          displayName: ctx.displayName,
+        });
+      }
+    }, true),
+  );
 
   // 1. create_contribution_link
   router.post(
@@ -766,6 +812,75 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         simulated_apr_percent: result.aprBps / 100,
         tx_hash: result.txHash,
         explorer_url: `${config.explorerTxBaseUrl}${result.txHash}`,
+      });
+    }),
+  );
+
+  // 11. relay_to_group: pass a member's message from their 1:1 chat to their group (README §3.3)
+  router.post(
+    "/relay_to_group",
+    asyncHandler(async (req, res) => {
+      const ctx = extractToolContext(req, false);
+      const body = (req.body ?? {}) as {
+        ctx?: RelayEnvelope;
+        context?: RelayEnvelope;
+      };
+      const envelope = body.ctx ?? body.context;
+      if (envelope?.internal === true || req.header("x-orchid-internal") === "true") {
+        throw new HttpError(403, "Relays are not sent from steered or test turns.");
+      }
+      if (isGroupConversation(ctx.conversationId) || envelope?.channel?.isDirect === false) {
+        throw new HttpError(400, "relay_to_group only works from a 1:1 chat.");
+      }
+      const parsed = relayToGroupSchema.safeParse(ctx.args);
+      if (!parsed.success) {
+        throw new HttpError(400, parsed.error.issues[0]?.message ?? "Invalid relay text.");
+      }
+
+      const senderId = ctx.senderId || ctx.conversationId;
+      const memberSenderId = config.senderAliases[senderId] ?? senderId;
+      const agentId = envelope?.agentId ?? config.keikiAgentId;
+      const scenarioGroup = agentId ? config.scenarioGroups[agentId] : undefined;
+      const member = (await db.listMembers())
+        .filter(
+          (m) =>
+            m.keikiSenderId === memberSenderId &&
+            !m.leftGroupAt &&
+            (scenarioGroup
+              ? m.conversationId === scenarioGroup
+              : ![ctx.conversationId, senderId, memberSenderId].includes(m.conversationId)),
+        )
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+      const groupConversationId = scenarioGroup ?? member?.conversationId;
+      if (!groupConversationId) {
+        throw new HttpError(403, "This sender is not a member of any fund group, so nothing was relayed.");
+      }
+
+      const last = lastRelayAt.get(memberSenderId);
+      if (last !== undefined && Date.now() - last < RELAY_RATE_LIMIT_MS) {
+        throw new HttpError(429, "Only one relay per minute. Try again shortly.");
+      }
+      if (!keiki.isConfigured) {
+        throw new HttpError(503, "Keiki notices are not configured on the backend.");
+      }
+
+      lastRelayAt.set(memberSenderId, Date.now());
+      const name = member?.displayName ?? ctx.displayName ?? "a member";
+      let result: { outcome?: string; error?: string };
+      try {
+        result = await keiki.notifyAgent(
+          groupConversationId,
+          relayNoticeText(name, parsed.data.text),
+          agentId,
+        );
+      } catch (err) {
+        result = { outcome: "unavailable", error: (err as Error).message };
+      }
+
+      res.json({
+        outcome: result.outcome ?? "unavailable",
+        group_conversation_id: groupConversationId,
+        ...(result.error ? { error: result.error } : {}),
       });
     }),
   );

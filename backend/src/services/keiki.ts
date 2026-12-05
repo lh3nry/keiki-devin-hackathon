@@ -2,16 +2,19 @@ import crypto from "node:crypto";
 import type { Request } from "express";
 import type { AppConfig } from "./config.js";
 
-/** `outcome` is Keiki's per-conversation result: ran, queued or unavailable. */
+export type NoticeOutcome = "ran" | "queued" | "unavailable";
+
 export interface NoticeResult {
   delivered: boolean;
   status?: number;
-  outcome?: string;
+  /** Per-conversation outcome reported by Keiki when the notice names one conversation. */
+  outcome?: NoticeOutcome;
+  error?: string;
 }
 
 export interface KeikiService {
   readonly isConfigured: boolean;
-  notifyAgent(conversationId: string, text: string): Promise<NoticeResult>;
+  notifyAgent(conversationId: string, text: string, agentId?: string): Promise<NoticeResult>;
   verifyToolRequest(req: Request): boolean;
 }
 
@@ -35,12 +38,13 @@ export class HttpKeikiService implements KeikiService {
   async notifyAgent(
     conversationId: string,
     text: string,
+    agentId = this.agentId,
   ): Promise<NoticeResult> {
-    if (!this.apiKey || !this.agentId) {
+    if (!this.apiKey || !agentId) {
       return { delivered: false };
     }
 
-    const url = `${this.apiBaseUrl}/api/v1/developer/agents/${encodeURIComponent(this.agentId)}/notice`;
+    const url = `${this.apiBaseUrl}/api/v1/developer/agents/${encodeURIComponent(agentId)}/notice`;
     const res = await fetch(url, {
       method: "POST",
       headers: {
@@ -58,8 +62,11 @@ export class HttpKeikiService implements KeikiService {
       throw new Error(`Keiki notice failed (${res.status}): ${body}`);
     }
 
-    const body = (await res.json().catch(() => null)) as { results?: Array<{ outcome?: string }> } | null;
-    return { delivered: true, status: res.status, outcome: body?.results?.[0]?.outcome };
+    const body = (await res.json().catch(() => ({}))) as {
+      results?: Array<{ outcome?: NoticeOutcome; error?: string }>;
+    };
+    const result = body.results?.[0];
+    return { delivered: true, status: res.status, outcome: result?.outcome, error: result?.error };
   }
 
   verifyToolRequest(req: Request): boolean {

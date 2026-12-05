@@ -38,9 +38,14 @@ export interface AppConfig {
   keikiApiKey?: string;
   keikiAgentId?: string;
   keikiWebhookSecret?: string;
+  keikiEventsSecret?: string;
   /** Log incoming /tools requests (secrets redacted). On unless LOG_TOOL_REQUESTS=false. */
   logToolRequests?: boolean;
   adminSenderIds: Set<string>;
+  /** Maps another identity of a sender (e.g. Apple ID email over SMS) to their group sender id. */
+  senderAliases: Record<string, string>;
+  /** Keiki agent id → the one group conversation (imsg:chat:…) that agent's 1:1 relays go to. */
+  scenarioGroups: Record<string, string>;
   chainMode: "live" | "mock";
   sepoliaRpcUrl: string;
   relayerPrivateKey?: `0x${string}`;
@@ -170,8 +175,11 @@ export function loadConfig(): AppConfig {
     keikiApiKey: process.env.KEIKI_API_KEY || undefined,
     keikiAgentId: process.env.KEIKI_AGENT_ID || undefined,
     keikiWebhookSecret: process.env.KEIKI_WEBHOOK_SECRET || undefined,
+    keikiEventsSecret: process.env.KEIKI_EVENTS_SECRET || undefined,
     logToolRequests: process.env.LOG_TOOL_REQUESTS !== "false",
     adminSenderIds,
+    senderAliases: JSON.parse(process.env.KEIKI_SENDER_ALIASES || "{}") as Record<string, string>,
+    scenarioGroups: JSON.parse(process.env.KEIKI_SCENARIO_GROUPS || "{}") as Record<string, string>,
     chainMode,
     sepoliaRpcUrl: process.env.SEPOLIA_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com",
     relayerPrivateKey: normalizePrivateKey(process.env.RELAYER_PRIVATE_KEY),

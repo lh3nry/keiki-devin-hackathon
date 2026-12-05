@@ -6,6 +6,8 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import type Stripe from "stripe";
 import { createApp } from "../src/app.js";
+import { verifyKeikiEventSignature } from "../src/routes/keiki-events.js";
+import crypto from "node:crypto";
 import { JsonFileDatabase, type Member } from "../src/db/index.js";
 import {
   centsToMicroUsdc,
@@ -55,10 +57,10 @@ class FakeStripeService implements StripeService {
 
 class FakeKeikiService implements KeikiService {
   readonly isConfigured = true;
-  readonly notices: Array<{ conversationId: string; text: string }> = [];
+  readonly notices: Array<{ conversationId: string; text: string; agentId?: string }> = [];
 
-  async notifyAgent(conversationId: string, text: string) {
-    this.notices.push({ conversationId, text });
+  async notifyAgent(conversationId: string, text: string, agentId?: string) {
+    this.notices.push({ conversationId, text, agentId });
     return { delivered: true, status: 200 };
   }
 
@@ -81,6 +83,9 @@ function makeTestConfig(dbFilePath: string): AppConfig {
     maxContributionCents: 1_000_000,
     keikiApiBaseUrl: "https://onkeiki.com",
     adminSenderIds: new Set(["admin_1"]),
+    senderAliases: { "henry@example.com": "+15550001111" },
+    keikiEventsSecret: "whsec_test",
+    scenarioGroups: { agent_trip: "imsg:chat:trip" },
     chainMode: "mock",
     sepoliaRpcUrl: "http://127.0.0.1:8545",
     explorerTxBaseUrl: "https://sepolia.etherscan.io/tx/",
@@ -377,5 +382,107 @@ describe("End-to-end HTTP flows", () => {
     });
     assert.equal(adminApy.status, 200);
     assert.equal(adminApy.json.apr_bps, 950);
+  });
+
+  it("records group membership from Keiki participant_joined events", async () => {
+    const post = (event: Record<string, unknown>, secret = "whsec_test") => {
+      const body = JSON.stringify(event);
+      const t = Math.floor(Date.now() / 1000);
+      const sig = crypto.createHmac("sha256", secret).update(`${t}.${body}`).digest("hex");
+      return fetch(`${baseUrl}/keiki/events`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Keiki-Signature": `t=${t},v1=${sig}` },
+        body,
+      });
+    };
+    const joined = { type: "keiki.conversation.participant_joined", conversationId: "imsg:chat:evgroup", participant: "+15553334444", isSelf: false };
+    assert.equal((await post(joined)).status, 200);
+    assert.ok(await db.getMemberByKeikiSenderId("+15553334444", "imsg:chat:evgroup"));
+    assert.equal((await post({ ...joined, participant: "+15550000000", isSelf: true })).status, 200);
+    assert.equal(await db.getMemberByKeikiSenderId("+15550000000", "imsg:chat:evgroup"), null);
+    assert.equal((await post({ ...joined, participant: "+15559990000" }, "forged")).status, 401);
+    assert.equal(await db.getMemberByKeikiSenderId("+15559990000", "imsg:chat:evgroup"), null);
+    await post({ ...joined, type: "keiki.conversation.participant_left" });
+    assert.ok((await db.getMemberByKeikiSenderId("+15553334444", "imsg:chat:evgroup"))?.leftGroupAt);
+  });
+
+  it("relays a member's 1:1 message to their group and enforces relay limits", async () => {
+    await db.upsertMember({ keikiSenderId: "+15550001111", conversationId: "imsg:chat:group1", displayName: "Henry" });
+    const relay = (context: Record<string, unknown>, text: string) =>
+      fetch(`${baseUrl}/tools/relay_to_group`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: { text }, context }),
+      });
+    const direct = { phone: "+15550001111" };
+
+    // A newer 1:1 membership (e.g. from update_payment_method) must not be picked as the group
+    await db.upsertMember({ keikiSenderId: "+15550001111", conversationId: "+15550001111", displayName: "Henry" });
+    const before = keiki.notices.length;
+    const ok = await relay(direct, "Henry asked me to pass on: I'm adding $50 next week");
+    assert.equal(ok.status, 200);
+    const okBody = (await ok.json()) as { outcome: string; group_conversation_id: string };
+    assert.equal(okBody.group_conversation_id, "imsg:chat:group1");
+    assert.deepEqual(keiki.notices.slice(before), [
+      {
+        conversationId: "imsg:chat:group1",
+        text:
+          "Relay from Henry, sent privately from their 1:1 chat; Henry is not speaking in this conversation. " +
+          "Post it to the group in one short third-person message crediting Henry, and don't reply to Henry or add anything: \"I'm adding $50 next week\"",
+        agentId: undefined,
+      },
+    ]);
+
+    assert.equal((await relay(direct, "again")).status, 429);
+    // Same member under another identity: resolved through senderAliases, so also rate-limited
+    const aliased = { phone: "henry@example.com", channel: { userId: "henry@example.com", isDirect: true } };
+    assert.equal((await relay(aliased, "via email")).status, 429);
+    assert.equal((await relay({ phone: "+15559999999" }, "hi")).status, 403);
+    assert.equal((await relay({ phone: "imsg:chat:group1", userId: "+15550001111" }, "hi")).status, 400);
+    assert.equal((await relay({ phone: "imsg:chat:group2", userId: "+15552222222" }, "hi")).status, 400);
+    assert.equal((await db.getMemberByKeikiSenderId("+15552222222", "imsg:chat:group2"))?.conversationId, "imsg:chat:group2");
+    assert.equal((await relay({ ...direct, internal: true }, "hi")).status, 403);
+    assert.equal((await relay(direct, "   ")).status, 400);
+    await fetch(`${baseUrl}/tools/get_vault_state`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ input: {}, context: { phone: "imsg:chat:group3", channel: { userId: "+15556667777", isDirect: false } } }),
+    });
+    assert.ok(await db.getMemberByKeikiSenderId("+15556667777", "imsg:chat:group3"));
+    assert.equal((await relay(direct, "x".repeat(501))).status, 400);
+    assert.equal(keiki.notices.length, before + 1);
+
+    // A scenario agent with a configured group relays any 1:1 contact there, no membership needed
+    const trip = await relay({ phone: "+15558880000", agentId: "agent_trip" }, "count me in");
+    assert.equal(trip.status, 200);
+    assert.deepEqual(keiki.notices.at(-1), {
+      conversationId: "imsg:chat:trip",
+      text:
+        "Relay from a member, sent privately from their 1:1 chat; a member is not speaking in this conversation. " +
+        "Post it to the group in one short third-person message crediting a member, and don't reply to a member or add anything: \"count me in\"",
+      agentId: "agent_trip",
+    });
+    // Someone else's attribution is part of the message and is kept
+    const maya = await relay({ phone: "+15558882222", agentId: "agent_trip" }, "Maya asked me to pass on: the venue moved");
+    assert.equal(maya.status, 200);
+    assert.ok(keiki.notices.at(-1)?.text.endsWith('"Maya asked me to pass on: the venue moved"'));
+    const viaCtx = await fetch(`${baseUrl}/tools/relay_to_group`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ input: { text: "me too" }, ctx: { phone: "+15558881111", agentId: "agent_trip" } }),
+    });
+    assert.equal(viaCtx.status, 200);
+    assert.equal(keiki.notices.at(-1)?.conversationId, "imsg:chat:trip");
+  });
+});
+
+describe("Keiki event signatures", () => {
+  it("accepts a valid Keiki-Signature and rejects stale or forged ones", () => {
+    const body = Buffer.from('{"type":"keiki.conversation.participant_joined"}');
+    const t = 1_800_000_000;
+    const sig = crypto.createHmac("sha256", "whsec_test").update(`${t}.`).update(body).digest("hex");
+    assert.equal(verifyKeikiEventSignature(`t=${t},v1=bad,v1=${sig}`, body, "whsec_test", t + 10), true);
+    assert.equal(verifyKeikiEventSignature(`t=${t},v1=${sig}`, body, "whsec_test", t + 301), false);
+    assert.equal(verifyKeikiEventSignature(`t=${t},v1=${sig}`, body, "other", t), false);
   });
 });

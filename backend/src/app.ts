@@ -3,6 +3,7 @@ import express, { type Express, type Request } from "express";
 import type { Database } from "./db/index.js";
 import { buildOpenApiSpec } from "./routes/openapi.js";
 import { createStripeWebhookRouter } from "./routes/stripe-webhook.js";
+import { createKeikiEventsRouter } from "./routes/keiki-events.js";
 import { createToolsRouter } from "./routes/tools.js";
 import type { ChainClient } from "./services/chain.js";
 import type { AppConfig } from "./services/config.js";
@@ -95,6 +96,8 @@ export function createApp(deps: AppDependencies): Express {
         "<!doctype html><html><body style='font-family:sans-serif;max-width:480px;margin:64px auto;text-align:center'><h1>Payment cancelled</h1><p>No charge was made. Return to the group chat if you want a new link.</p></body></html>",
       );
   });
+
+  app.use("/keiki/events", createKeikiEventsRouter({ config: deps.config, db: deps.db }));
 
   app.use(
     "/tools",
