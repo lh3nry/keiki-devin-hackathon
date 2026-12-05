@@ -24,6 +24,12 @@ test("hosted agents enable mention-only group chats and attach just their scenar
   }
 });
 
+test("the hosted fund prompt confirms a pending payout without previewing it again", () => {
+  const { systemPrompt } = hostedConfig("fund", "https://tools.example.com");
+  assert.match(systemPrompt, /CONFIRM or YES for a pending\s+payout preview[^.]+send_payout[^.]+confirmed: true\. Do not preview again\./);
+  assert.match(systemPrompt, /For a new payout[\s\S]+send_payout with confirmed: false/);
+});
+
 test("signed webhook payment needs verified private context and survives a backend restart", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mock-ledger-"));
   const secret = "local-test-secret";
