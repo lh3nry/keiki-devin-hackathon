@@ -30,6 +30,13 @@ test("the hosted fund prompt confirms a pending payout without previewing it aga
   assert.match(systemPrompt, /For a new payout[\s\S]+send_payout with confirmed: false/);
 });
 
+test("the hosted trip prompt reconciles transfers and requires a successful preview", () => {
+  const { systemPrompt } = hostedConfig("trip", "https://tools.example.com");
+  assert.match(systemPrompt, /payer's total outgoing amount matches\s+what they owe and each recipient's total incoming amount matches what they're owed/);
+  assert.match(systemPrompt, /ask for CONFIRM only after request_payment with confirmed: false\s+successfully returns a preview/);
+  assert.match(systemPrompt, /If the tool is unavailable or the call fails, say\s+that the request was not recorded and do not ask for CONFIRM/);
+});
+
 test("signed webhook payment needs verified private context and survives a backend restart", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mock-ledger-"));
   const secret = "local-test-secret";
