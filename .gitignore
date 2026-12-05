@@ -1,5 +1,13 @@
 node_modules
-.env
-.env.*
+*.sqlite
+*.sqlite-*
+.env*
 !.env.example
+.eve
+.vercel
+.next
+.output
+.nitro
+dist
 .DS_Store
+*.tsbuildinfo

@@ -332,3 +332,72 @@ docs/        flows, ABI/events, demo script
 - **Deployer key** holds every role and executes everything. Fine for a testnet hackathon; production would need separate, minimal-role keys or onchain governance.
 - **Identity:** votes and payments are tied to Keiki sender ids. Unknown senders can't pay or vote.
 - **Mock APYs** are simulated. The agent must label them as such.
+
+---
+
+## Group Payments mock prototype
+
+This prototype uses the Keiki-hosted loop with three separate agent
+configurations in `agent/hosted.ts`. The hosted tool contracts target the Express
+backend from PR #6 in mock Stripe and chain mode. The Ishwak's Organization
+agents use Keiki-authored tools to call those routes. The mock does not use real
+payment rails, contacts, orders, or an AI Gateway key.
+
+These links point to the copies in Ishwak's Organization. Henry's Organization
+retains its existing agents.
+
+| Keiki agent | Mock tools |
+| --- | --- |
+| [Group Fund](https://onkeiki.com/agents/58766042-29ce-4c59-90fd-110eca697036) | `get_group`, `get_balances`, `get_fund_state`, `create_contribution_link`, `request_payment`, `send_payout` |
+| [Group Trip](https://onkeiki.com/agents/21f70e06-a25a-4210-a3af-83d796007c56) | `get_group`, `split_expense`, `get_balances`, `request_payment` |
+| [Secret Santa](https://onkeiki.com/agents/1a3c42e3-0600-4d56-9ba4-6c0528b42538) | `get_group`, `draw_secret_santa`, `request_payment`, `purchase_gift`, `get_balances` |
+
+Each configuration enables group chats with mention-only replies. In the group
+thread the agent acts as concierge, and payment previews and confirmations happen
+only in a separate 1:1. The backend keeps each conversation's state separate; it
+does not link group and private ledgers or deliver Secret Santa assignments.
+
+### Run locally
+
+The Vercel preview serves an informational page only. The webhook backend runs
+separately because its SQLite file must persist across requests and restarts.
+
+Use Node.js 24 (`nvm use` if installed).
+
+```sh
+npm ci
+npm run typecheck
+npm test
+npm run build
+```
+
+For the original local SQLite prototype, run one backend instance per scenario with its own persistent
+SQLite file and scenario (`fund`, `trip` or `santa`). Copy `.env.example` to the
+ignored `.env`, configure that agent's signing secret (or the deployment's
+Keiki API key for legacy tool webhooks) and run
+`node --env-file=.env dist/backend/server.js`. Its tool allowlists are in
+`backend/tools.ts`; this server does not implement the PR #6 hosted contracts.
+Its endpoints
+authenticate requests using Keiki's HMAC signature or the legacy
+`X-Orchid-Api-Key` header. Setting `KEIKI_SIGNING_SECRET` selects HMAC mode with
+no API-key fallback. The tools take confirmation text and message identity only
+from the authenticated platform context, never from tool arguments. Before
+enabling live tools, verify that the deployed payload includes the conversation identity
+(`context.phone`) and, for 1:1s, `context.channel.isDirect`, `messageId` and
+`inboundText`. Payment calls reject missing 1:1 or message evidence.
+
+### Mock conversations
+
+Try each scenario in a separate test thread. When the agent previews a payment
+action, reply `CONFIRM` only after checking the amount and recipient.
+
+- **Group fund:** In a 1:1 as Alex, ask to contribute $30 to the demo fund. After
+  confirming the preview, check that the tool returns a mock checkout link and
+  does not claim the $30 was paid.
+- **Group trip:** “Alex, Jordan, and Sam are splitting an Airbnb that Alex
+  paid $100 for. Split it equally and tell us who owes whom.” The shares add
+  up to $100 and no payment action occurs.
+- **Secret Santa:** In a 1:1, ask to draw for Alex, Jordan, and Sam with a
+  $25 limit and simulate collecting $25 from Alex. Confirm the collection, then
+  ask to preview a $20 mock gift for Sam in the same chat. A collection link does
+  not fund the mock pool until mock checkout settles. No pairing is published.

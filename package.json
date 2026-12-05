@@ -1,0 +1,23 @@
+{
+  "name": "group-payments",
+  "version": "0.0.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "tsc --noEmit false --rewriteRelativeImportExtensions --outDir dist && cp agent/*.md dist/agent/",
+    "start": "node dist/backend/server.js",
+    "test": "node --test",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "zod": "4.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "24.x",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": "24.x"
+  }
+
+}
