@@ -25,8 +25,89 @@ export function formatUsdFromCents(amountCents: number): string {
   return `$${(amountCents / 100).toFixed(2)}`;
 }
 
+export function memberSwapCostMicroUsdc(member: Member): bigint {
+  return BigInt(member.swapCostMicroUsdc ?? "0");
+}
+
+/** The member's claim on the vault: paid principal plus yield minus swap costs. */
 export function memberTotalMicroUsdc(member: Member): bigint {
-  return BigInt(member.principalMicroUsdc) + BigInt(member.accruedYieldMicroUsdc);
+  return (
+    BigInt(member.principalMicroUsdc) +
+    BigInt(member.accruedYieldMicroUsdc) -
+    memberSwapCostMicroUsdc(member)
+  );
+}
+
+/** Splits `amount` in proportion to `weights`, giving the rounding remainder to the last weight. */
+export function splitProRata(amount: bigint, weights: bigint[]): bigint[] {
+  const total = weights.reduce((a, w) => a + w, 0n);
+  if (total === 0n) return weights.map(() => 0n);
+  let assigned = 0n;
+  return weights.map((w, i) => {
+    const share = i === weights.length - 1 ? amount - assigned : (amount * w) / total;
+    assigned += share;
+    return share;
+  });
+}
+
+async function addSwapCost(db: Database, memberId: string, cost: bigint): Promise<void> {
+  if (cost === 0n) return;
+  const member = await db.getMemberById(memberId);
+  if (!member) return;
+  await db.updateMember(member.id, {
+    swapCostMicroUsdc: (memberSwapCostMicroUsdc(member) + cost).toString(),
+  });
+}
+
+/**
+ * Books a deposit: each payer gets their paid cents as principal and bears their pro-rata share of
+ * the Curve swap cost, `minted - (valueAfter - valueBefore)`, so member totals match the vault exactly.
+ */
+export async function creditDeposit(
+  db: Database,
+  payments: Array<{ memberId: string; amountCents: number }>,
+  valueBeforeMicroUsdc: bigint,
+  valueAfterMicroUsdc: bigint,
+): Promise<{ addedMicroUsdc: bigint; swapCostMicroUsdc: bigint }> {
+  const minted = payments.reduce((a, p) => a + centsToMicroUsdc(p.amountCents), 0n);
+  const addedMicroUsdc = valueAfterMicroUsdc - valueBeforeMicroUsdc;
+  const swapCostMicroUsdc = minted - addedMicroUsdc;
+  const costs = splitProRata(
+    swapCostMicroUsdc,
+    payments.map((p) => centsToMicroUsdc(p.amountCents)),
+  );
+
+  for (let i = 0; i < payments.length; i++) {
+    const member = await db.getMemberById(payments[i].memberId);
+    if (!member) continue;
+    await db.updateMember(member.id, {
+      principalMicroUsdc: (
+        BigInt(member.principalMicroUsdc) + centsToMicroUsdc(payments[i].amountCents)
+      ).toString(),
+      swapCostMicroUsdc: (memberSwapCostMicroUsdc(member) + costs[i]).toString(),
+    });
+  }
+  return { addedMicroUsdc, swapCostMicroUsdc };
+}
+
+/**
+ * Charges the value lost in a rebalance (`valueBefore - valueAfter`, Curve swap fees) to members
+ * pro rata by their current totals.
+ */
+export async function chargeRebalanceCost(
+  db: Database,
+  valueBeforeMicroUsdc: bigint,
+  valueAfterMicroUsdc: bigint,
+  conversationId?: string,
+): Promise<{ swapCostMicroUsdc: bigint }> {
+  const swapCostMicroUsdc = valueBeforeMicroUsdc - valueAfterMicroUsdc;
+  if (swapCostMicroUsdc === 0n) return { swapCostMicroUsdc };
+  const members = (await db.listMembers(conversationId)).filter((m) => memberTotalMicroUsdc(m) > 0n);
+  const costs = splitProRata(swapCostMicroUsdc, members.map(memberTotalMicroUsdc));
+  for (let i = 0; i < members.length; i++) {
+    await addSwapCost(db, members[i].id, costs[i]);
+  }
+  return { swapCostMicroUsdc };
 }
 
 export function totalPoolMicroUsdc(members: Member[]): bigint {

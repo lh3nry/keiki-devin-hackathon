@@ -168,6 +168,7 @@ export class JsonFileDatabase implements Database {
         stripeCustomerId: input.stripeCustomerId,
         principalMicroUsdc: "0",
         accruedYieldMicroUsdc: "0",
+        swapCostMicroUsdc: "0",
         createdAt: now,
         updatedAt: now,
       };
@@ -179,7 +180,7 @@ export class JsonFileDatabase implements Database {
   async updateMember(
     id: string,
     patch: Partial<
-      Pick<Member, "displayName" | "stripeCustomerId" | "principalMicroUsdc" | "accruedYieldMicroUsdc">
+      Pick<Member, "displayName" | "stripeCustomerId" | "principalMicroUsdc" | "accruedYieldMicroUsdc" | "swapCostMicroUsdc">
     >,
   ): Promise<Member> {
     return this.enqueueWrite(() => {

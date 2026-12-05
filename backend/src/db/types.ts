@@ -8,6 +8,8 @@ export interface Member {
   principalMicroUsdc: string;
   /** Accrued off-chain yield share in micro-USDC (6 decimals, integer string). */
   accruedYieldMicroUsdc: string;
+  /** Curve swap costs borne by this member on deposits and rebalances, in micro-USDC; may be negative if a swap paid a bonus. */
+  swapCostMicroUsdc?: string;
   createdAt: string;
   updatedAt: string;
 }

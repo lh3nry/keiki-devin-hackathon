@@ -363,6 +363,9 @@ describe("NAV-delta accounting across Curve swap fees & harvest-first queries", 
       assert.equal(alloc1.status, 200);
       assert.equal(alloc1.json.value_after_micro_usdc, "99960000");
       assert.equal(await db.getLastOnchainNav(), "99960000");
+      // Alice pays the $0.04 swap cost, so her claim equals what the vault gained
+      assert.equal(alloc1.json.credited_micro_usdc, "99960000");
+      assert.equal(alloc1.json.swap_cost_micro_usdc, "40000");
 
       // 2. Yield accrues +$10 -> Bob deposits $100
       //    deposit() harvests first -> valueBefore = 109_960_000
@@ -388,11 +391,13 @@ describe("NAV-delta accounting across Curve swap fees & harvest-first queries", 
       const aliceAfter2 = (await db.getMemberById(alice.id))!;
       const bobAfter2 = (await db.getMemberById(bob.id))!;
       assert.equal(aliceAfter2.principalMicroUsdc, "100000000");
-      assert.equal(aliceAfter2.accruedYieldMicroUsdc, "10000000"); // Alice has $110 total
+      assert.equal(aliceAfter2.accruedYieldMicroUsdc, "10000000");
+      assert.equal(aliceAfter2.swapCostMicroUsdc, "40000"); // Alice: $109.96 net
       assert.equal(bobAfter2.principalMicroUsdc, "100000000");
-      assert.equal(bobAfter2.accruedYieldMicroUsdc, "0"); // Bob has $100 total
+      assert.equal(bobAfter2.accruedYieldMicroUsdc, "0");
+      assert.equal(bobAfter2.swapCostMicroUsdc, "40000"); // Bob: $99.96 net
 
-      // 3. Yield accrues +$21 -> harvest-first get_fund_state splits 110:100 -> $11 to Alice, $10 to Bob
+      // 3. Yield accrues +$21 -> harvest-first get_fund_state splits 109.96:99.96
       chain.simulatePendingYield(21_000_000n);
       const state = await postTool("get_fund_state", {
         ctx: { channel: { userId: "alice", conversationId: "tg:nav" } },
@@ -400,9 +405,12 @@ describe("NAV-delta accounting across Curve swap fees & harvest-first queries", 
       });
       assert.equal(state.status, 200);
       assert.equal(state.json.harvested_now_micro_usdc, "21000000");
-      assert.equal(state.json.requester.accrued_yield_micro_usdc, "21000000"); // $10 + $11
+      // 21_000_000 * 109.96 / 209.92 = 11_000_190 (floor) to Alice, remainder to Bob
+      assert.equal(state.json.requester.accrued_yield_micro_usdc, "21000190");
       const bobState = state.json.members.find((m: any) => m.keiki_sender_id === "bob");
-      assert.equal(bobState.accrued_yield_micro_usdc, "10000000"); // $10
+      assert.equal(bobState.accrued_yield_micro_usdc, "9999810");
+      // Ledger and vault agree to the micro-USDC
+      assert.equal(state.json.pool_total_micro_usdc, (await chain.getVaultState()).totalValueMicroUsdc);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await db.close();

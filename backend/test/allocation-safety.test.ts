@@ -6,6 +6,7 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { createApp } from "../src/app.js";
 import { JsonFileDatabase } from "../src/db/index.js";
+import { chargeRebalanceCost, creditDeposit, memberTotalMicroUsdc } from "../src/services/accounting.js";
 import { ChainTxError, MockChainClient, ViemChainClient, type ChainMutationResult } from "../src/services/chain.js";
 import type { AppConfig } from "../src/services/config.js";
 import type { KeikiService } from "../src/services/keiki.js";
@@ -226,6 +227,38 @@ describe("Stripe webhook error handling", () => {
       assert.match(((await res.json()) as { error: string }).error, /db unreadable/);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      await db.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Swap cost accounting", () => {
+  it("splits a batch's swap cost by amount and charges rebalance losses by balance", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "gf-swapcost-"));
+    const db = new JsonFileDatabase(path.join(tmpDir, "db.json"));
+    await db.init();
+    try {
+      const a = await db.upsertMember({ keikiSenderId: "a", conversationId: "c" });
+      const b = await db.upsertMember({ keikiSenderId: "b", conversationId: "c" });
+
+      // $30 + $10 minted, vault gains $39.988 -> $0.012 cost split 3:1
+      const res = await creditDeposit(
+        db,
+        [{ memberId: a.id, amountCents: 3000 }, { memberId: b.id, amountCents: 1000 }],
+        1_000_000_000n,
+        1_039_988_000n,
+      );
+      assert.equal(res.swapCostMicroUsdc, 12_000n);
+      assert.equal((await db.getMemberById(a.id))!.swapCostMicroUsdc, "9000");
+      assert.equal((await db.getMemberById(b.id))!.swapCostMicroUsdc, "3000");
+
+      // Rebalance loses 0.004 -> charged 3:1 by net balance (29.991 : 9.997)
+      await chargeRebalanceCost(db, 39_988_000n, 39_984_000n, "c");
+      const members = await db.listMembers("c");
+      const total = members.reduce((acc, m) => acc + memberTotalMicroUsdc(m), 0n);
+      assert.equal(total, 39_984_000n);
+    } finally {
       await db.close();
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
