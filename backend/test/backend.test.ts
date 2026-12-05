@@ -62,6 +62,8 @@ class FakeKeikiService implements KeikiService {
     return { delivered: true, status: 200 };
   }
 
+  async startConversation() {}
+
   async sendMessage() {}
 
 
@@ -223,12 +225,13 @@ describe("End-to-end HTTP flows", () => {
   it("runs contribution -> webhook (idempotent) -> allocate -> propose -> vote -> execute", async () => {
     // 1. Alice creates a $60 contribution link
     const linkAlice = await postJson("/tools/create_contribution_link", {
-      ctx: { channel: { userId: "alice", conversationId: "tg:group1", userName: "Alice" } },
+      ctx: { channel: { userId: "+15550000001", conversationId: "tg:group1", userName: "Alice" } },
       input: { amount_cents: 6000 },
     });
     assert.equal(linkAlice.status, 200);
-    assert.equal(linkAlice.json.url, `http://localhost:3000/pay/${linkAlice.json.request_id}`);
-    assert.match(linkAlice.json.delivery, /send_direct_message/);
+    assert.equal(linkAlice.json.sent_privately, true);
+    assert.equal(linkAlice.json.url, undefined);
+    assert.match(keiki.notices[0].text, new RegExp(`http://localhost:3000/pay/${linkAlice.json.request_id}`));
     const redirect = await fetch(`${baseUrl}/pay/${linkAlice.json.request_id}`, { redirect: "manual" });
     assert.equal(redirect.status, 302);
     assert.ok(redirect.headers.get("location")?.startsWith("https://checkout.stripe.com/"));
@@ -236,14 +239,14 @@ describe("End-to-end HTTP flows", () => {
 
     // 2. Bob creates a $40 contribution link
     const linkBob = await postJson("/tools/create_contribution_link", {
-      ctx: { channel: { userId: "bob", conversationId: "tg:group1", userName: "Bob" } },
+      ctx: { channel: { userId: "+15550000002", conversationId: "tg:group1", userName: "Bob" } },
       input: { amount_cents: 4000 },
     });
     assert.equal(linkBob.status, 200);
 
     // 3. Stripe sends checkout.session.completed for Alice (and a duplicate!)
-    const aliceMember = await db.getMemberByKeikiSenderId("alice", "tg:group1");
-    const bobMember = await db.getMemberByKeikiSenderId("bob", "tg:group1");
+    const aliceMember = await db.getMemberByKeikiSenderId("+15550000001", "tg:group1");
+    const bobMember = await db.getMemberByKeikiSenderId("+15550000002", "tg:group1");
     assert.ok(aliceMember && bobMember);
 
     const aliceEvent = {
@@ -300,7 +303,7 @@ describe("End-to-end HTTP flows", () => {
       }),
     });
     assert.equal(whBob.status, 200);
-    assert.equal(keiki.notices.length, 0); // senders are not phone numbers, so no private notice
+    assert.ok(keiki.notices.some((n) => n.conversationId === "+15550000002" && /\/pay\//.test(n.text)));
 
     // 4. List pending payments
     const pending = await postJson("/tools/list_pending_payments", {
@@ -321,7 +324,7 @@ describe("End-to-end HTTP flows", () => {
 
     // 6. Propose reallocation
     const prop = await postJson("/tools/propose_reallocation", {
-      ctx: { channel: { userId: "alice", conversationId: "tg:group1" } },
+      ctx: { channel: { userId: "+15550000001", conversationId: "tg:group1" } },
       input: {
         targets: { USDC: 2000, USDT: 3000, USDS: 5000 },
         rationale: "USDS simulated APR is 8% vs USDC 4.5%.",
@@ -346,7 +349,7 @@ describe("End-to-end HTTP flows", () => {
 
     // Alice (60% weight >= 51% threshold) votes yes -> proposal passes
     const aliceVote = await postJson("/tools/record_vote", {
-      ctx: { channel: { userId: "alice", conversationId: "tg:group1" } },
+      ctx: { channel: { userId: "+15550000001", conversationId: "tg:group1" } },
       input: { proposal_id: proposalId, support: true },
     });
     assert.equal(aliceVote.status, 200);
@@ -369,7 +372,7 @@ describe("End-to-end HTTP flows", () => {
 
     // Admin-only set_mock_apy check
     const nonAdminApy = await postJson("/tools/set_mock_apy", {
-      ctx: { channel: { userId: "alice", conversationId: "tg:group1" } },
+      ctx: { channel: { userId: "+15550000001", conversationId: "tg:group1" } },
       input: { symbol: "USDS", apr_bps: 950 },
     });
     assert.equal(nonAdminApy.status, 403);

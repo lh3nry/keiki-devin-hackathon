@@ -19,6 +19,7 @@ class SilentKeiki implements KeikiService {
   async notifyAgent() {
     return { delivered: true, status: 200 };
   }
+  async startConversation() {}
   async sendMessage() {}
 
   verifyToolRequest(): boolean {
@@ -329,10 +330,16 @@ describe("Private payment link delivery", () => {
   class NoticeKeiki implements KeikiService {
     readonly isConfigured = true;
     readonly notices: Array<{ phone: string; text: string }> = [];
+    readonly direct: Array<{ phone: string; text: string }> = [];
     outcome = "ran";
+    directFails = false;
     async notifyAgent(phone: string, text: string) {
       this.notices.push({ phone, text });
       return { delivered: true, status: 200, outcome: this.outcome };
+    }
+    async startConversation(phone: string, text: string) {
+      if (this.directFails) throw new Error("409 contact_must_reply_first");
+      this.direct.push({ phone, text });
     }
     async sendMessage() {}
 
@@ -341,7 +348,7 @@ describe("Private payment link delivery", () => {
     }
   }
 
-  it("sends the link to the member's 1:1 chat and returns no url when the sender is a phone number", async () => {
+  it("never returns the url: notice first, then a direct text, otherwise asks the member to DM", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "gf-private-link-"));
     const dbPath = path.join(tmpDir, "db.json");
     const db = new JsonFileDatabase(dbPath);
@@ -373,12 +380,22 @@ describe("Private payment link delivery", () => {
       assert.match(keiki.notices[0].text, new RegExp(`https://fund.example/pay/${privateRes.request_id}`));
 
       keiki.outcome = "unavailable";
-      const fallback = await call("+15551234567");
-      assert.match(fallback.url, /^https:\/\/fund\.example\/pay\//);
+      const direct = await call("+15557654321");
+      assert.equal(direct.sent_privately, true);
+      assert.equal(direct.url, undefined);
+      assert.equal(keiki.direct[0].phone, "+15557654321");
+      assert.match(keiki.direct[0].text, new RegExp(`https://fund.example/pay/${direct.request_id}`));
+
+      keiki.directFails = true;
+      const failed = await call("+15557654321");
+      assert.equal(failed.sent_privately, false);
+      assert.equal(failed.url, undefined);
+      assert.match(failed.message, /direct message/);
 
       const byName = await call("Alice");
-      assert.ok(byName.url);
-      assert.equal(keiki.notices.length, 2);
+      assert.equal(byName.sent_privately, false);
+      assert.equal(byName.url, undefined);
+      assert.equal(keiki.notices.length, 3);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await db.close();
@@ -396,6 +413,7 @@ describe("Auto-allocation after a Stripe payment", () => {
       this.notices.push({ phone, text });
       return { delivered: true, status: 200, outcome: "ran" };
     }
+    async startConversation() {}
     async sendMessage(conversationId: string, text: string) {
       this.messages.push({ conversationId, text });
     }

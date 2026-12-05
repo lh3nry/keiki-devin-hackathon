@@ -19,6 +19,8 @@ export interface NoticeResult {
 export interface KeikiService {
   readonly isConfigured: boolean;
   notifyAgent(conversationId: string, text: string): Promise<NoticeResult>;
+  /** Texts `text` verbatim to `phone` from the agent's own line; replies reach the agent. */
+  startConversation(phone: string, text: string): Promise<void>;
   /** Posts `text` verbatim into a Keiki conversation (needs messaging:write). */
   sendMessage(conversationId: string, text: string, idempotencyKey?: string): Promise<void>;
   verifyToolRequest(req: Request): boolean;
@@ -69,6 +71,20 @@ export class HttpKeikiService implements KeikiService {
 
     const body = (await res.json().catch(() => null)) as { results?: Array<{ outcome?: string }> } | null;
     return { delivered: true, status: res.status, outcome: body?.results?.[0]?.outcome };
+  }
+
+  async startConversation(phone: string, text: string): Promise<void> {
+    if (!this.apiKey || !this.agentId) throw new Error("Keiki is not configured.");
+    const url = `${this.apiBaseUrl}/api/v1/developer/agents/${encodeURIComponent(this.agentId)}/conversations`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.apiKey}` },
+      body: JSON.stringify({ phone, text }),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      throw new Error(`Keiki start conversation failed (${res.status}): ${body}`);
+    }
   }
 
   async sendMessage(conversationId: string, text: string, idempotencyKey?: string): Promise<void> {

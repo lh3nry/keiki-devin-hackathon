@@ -168,6 +168,35 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
     next();
   });
 
+  /** Returns how the link reached the member's 1:1 chat, or null if it could not be delivered privately. */
+  async function deliverPrivately(
+    phone: string,
+    payUrl: string,
+    amountUsd: string,
+  ): Promise<"notice" | "direct" | null> {
+    if (!isPhoneNumber(phone) || !keiki.isConfigured) return null;
+    try {
+      const result = await keiki.notifyAgent(
+        phone,
+        `Private payment link for this member: ${payUrl} (${amountUsd}, Stripe test mode). They asked for it in the group. Send them this link now in this chat, saying it is a test-mode contribution link.`,
+      );
+      if (result.delivered && result.outcome !== "unavailable") return "notice";
+    } catch (err) {
+      console.warn("[keiki] private link notice failed:", (err as Error).message);
+    }
+    // No 1:1 chat yet: text them directly from the agent's line; their reply opens the chat with the agent.
+    try {
+      await keiki.startConversation(
+        phone,
+        `Here is your private ${amountUsd} contribution link for the group fund (Stripe test mode): ${payUrl}`,
+      );
+      return "direct";
+    } catch (err) {
+      console.warn("[keiki] private link direct message failed:", (err as Error).message);
+      return null;
+    }
+  }
+
   // 1. create_contribution_link
   router.post(
     "/create_contribution_link",
@@ -220,38 +249,25 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
       const payUrl = `${config.publicBaseUrl}/pay/${record.id}`;
       const amountUsd = formatUsdFromCents(record.amountCents);
 
-      // Deliver through the member's own 1:1 chat via a Keiki notice, so the URL never reaches a group reply.
-      if (isPhoneNumber(ctx.senderId) && keiki.isConfigured) {
-        let outcome: string | undefined;
-        try {
-          const result = await keiki.notifyAgent(
-            ctx.senderId,
-            `Private payment link for this member: ${payUrl} (${amountUsd}, Stripe test mode). They asked for it in the group. Send them this link now in this chat, saying it is a test-mode contribution link.`,
-          );
-          outcome = result.delivered ? result.outcome ?? "ran" : undefined;
-        } catch (err) {
-          console.warn("[keiki] private link notice failed:", (err as Error).message);
-        }
-        if (outcome && outcome !== "unavailable") {
-          res.json({
-            sent_privately: true,
-            message: `The ${amountUsd} payment link was sent to them in their private chat with you. Do not post any link here; just say you've sent it to them privately.`,
-            request_id: record.id,
-            amount_cents: record.amountCents,
-            amount_usd: amountUsd,
-          });
-          return;
-        }
+      // The url is never returned: the agent posts whatever it gets into the chat it is answering, group included.
+      const via = await deliverPrivately(ctx.senderId, payUrl, amountUsd);
+      if (via) {
+        res.json({
+          sent_privately: true,
+          message: `The ${amountUsd} payment link was sent to them in a private message. Do not post any link here; just say you've sent it to them privately.`,
+          request_id: record.id,
+          checkout_session_id: record.stripeCheckoutSessionId,
+          amount_cents: record.amountCents,
+          amount_usd: amountUsd,
+        });
+        return;
       }
-
+      await db.updatePaymentRequestStatus(record.id, "expired");
       res.json({
-        // Short link on our domain that redirects to Stripe; the raw Checkout URL is ~500 chars.
-        url: payUrl,
-        delivery:
-          "Send url ONLY with send_direct_message to the person who asked. Never post url in the group. In the group, say only that you sent them a link.",
-        request_id: record.id,
-        checkout_session_id: record.stripeCheckoutSessionId,
-        amount_cents: record.amountCents,
+        sent_privately: false,
+        message: isPhoneNumber(ctx.senderId)
+          ? "The link could not be delivered privately. Ask them to send you a direct message (any text) and then ask again. Do not post or invent a link."
+          : "Could not identify their phone number, so no link was sent. Pass sender_id as their phone number (E.164, as shown in the chat) and try again. Do not post or invent a link.",
         amount_usd: amountUsd,
       });
     }),
