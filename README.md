@@ -209,7 +209,7 @@ The Keiki agent lives in `agent/`. Its config is synced with `@onkeiki/agents` (
 | `update_payment_method` | Customer Portal URL | allow |
 | `list_pending_payments` | Settled but not yet allocated | allow |
 | `allocate_pending_payments` | Mint 1:1 + `FundVault.deposit` | allow (backend enforces 1:1) |
-| `harvest_fund` | `FundVault.harvest`, book yield to members | allow |
+| `harvest_yield` | `FundVault.harvest`, book yield to members | allow |
 | `get_fund_state` | Pool, members, weights, "my share" and earnings (harvests first) | allow |
 | `get_vault_state` | Yearn vault positions, simulated APRs, weights | allow |
 | `propose_reallocation` | Create a weights proposal | allow (backend enforces max shift) |
@@ -233,7 +233,7 @@ Keiki built-ins used: `send_direct_message`, `ask_question`.
 - [x] Group fund steward system prompt (`agent/system-prompt.md`), synced to Keiki
 - [x] Group chats on, replies on mention; join codes ignored
 - [x] iMessage group chat reaches the agent
-- [ ] Update the prompt for FundVault, `harvest_fund` and the harvest-first rule
+- [x] Update the prompt for FundVault, `harvest_yield` and the harvest-first rule
 - [ ] Register the §5.2 webhook tools once the backend routes exist
 - [ ] `execute_reallocation` gated with `approval: "ask"`; `set_mock_apy` admin only
 - [ ] Turn on Memory (remember members) and Loops (6 h yield check)

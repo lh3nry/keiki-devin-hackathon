@@ -229,7 +229,12 @@ describe("End-to-end HTTP flows", () => {
       input: { amount_cents: 6000 },
     });
     assert.equal(linkAlice.status, 200);
-    assert.ok(linkAlice.json.url.startsWith("https://checkout.stripe.com/"));
+    assert.equal(linkAlice.json.url, `http://localhost:3000/pay/${linkAlice.json.request_id}`);
+    assert.match(linkAlice.json.delivery, /send_direct_message/);
+    const redirect = await fetch(`${baseUrl}/pay/${linkAlice.json.request_id}`, { redirect: "manual" });
+    assert.equal(redirect.status, 302);
+    assert.ok(redirect.headers.get("location")?.startsWith("https://checkout.stripe.com/"));
+    assert.equal((await fetch(`${baseUrl}/pay/preq_unknown`, { redirect: "manual" })).status, 404);
 
     // 2. Bob creates a $40 contribution link
     const linkBob = await postJson("/tools/create_contribution_link", {

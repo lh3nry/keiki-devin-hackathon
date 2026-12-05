@@ -265,7 +265,10 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
       });
 
       res.json({
-        url: record.checkoutUrl,
+        // Short link on our domain that redirects to Stripe; the raw Checkout URL is ~500 chars.
+        url: `${config.publicBaseUrl}/pay/${record.id}`,
+        delivery:
+          "Send url ONLY with send_direct_message to the person who asked. Never post url in the group. In the group, say only that you sent them a link.",
         request_id: record.id,
         checkout_session_id: record.stripeCheckoutSessionId,
         amount_cents: record.amountCents,
