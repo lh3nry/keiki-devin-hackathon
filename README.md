@@ -105,6 +105,20 @@ Edge cases: an expired or abandoned Checkout gets a nudge from the agent after N
 | 7 | The agent calls `execute_reallocation` (a governed action, `approval: "ask"`). After approval, the backend re-checks the tally and the deployer key calls `FundVault.setWeights(...)` then `rebalance()`, which harvests first. | Agentic → Backend → DeFi |
 | 8 | The agent posts the result with tx links. | Agentic |
 
+### 3.3 Relay from a 1:1 chat to the group
+
+A member texts the agent one-to-one, for example "tell the group I'm adding $50 next week". The agent passes that on in the group.
+
+| # | Step | Area |
+| --- | --- | --- |
+| 1 | In the 1:1 chat, the agent confirms what to pass on and calls `relay_to_group({ text })`. | Agentic |
+| 2 | The backend resolves the sender to a member and looks up `members.group_conversation_id`. That id is saved from the iMessage group chat ID in tool context whenever the member uses a tool in the group. The backend refuses unknown senders, members with no known group, empty text and text over 500 characters, and allows one relay per member per minute. | Backend |
+| 3 | The backend sends a notice with `{ phone: "imsg:chat:<group chat id>", text: "Relay from <member name>, sent from their 1:1 chat: <text>" }`. | Backend |
+| 4 | The tool returns the notice `outcome` (`ran`, `queued` or `unavailable`). The agent tells the member whether the message went through. | Backend → Agentic |
+| 5 | In the group turn, the agent posts the message in its own words, credited to the member ("Henry asked me to pass on: …"). | Agentic |
+
+The relay is sent from the agent's line, not as the member, and the agent rewrites it rather than quoting it word for word. A relayed message is only a message. A fund action it asks for ("move everything to C") still goes through the normal flow. A notice returns `unavailable` when a human has taken over the group, and Keiki does not resend a failed notice.
+
 ---
 
 ## 4. Backend
@@ -120,6 +134,7 @@ Implemented as an Express + TypeScript service in [`backend/`](backend/README.md
 ### 4.2 Ledger (DB)
 - Storage-agnostic async `Database` interface (`backend/src/db/interface.ts`) backed locally by `JsonFileDatabase` (`backend/src/db/json-db.ts`, zero-install atomic JSON file at `DB_FILE_PATH`, default `./data/db.json`) and swappable via `DB_DRIVER`.
 - Stores `members` (with off-chain `principalMicroUsdc` & `accruedYieldMicroUsdc`), `paymentRequests`, `payments`, `allocations`, `proposals`, `votes`, `harvests`, `processedStripeEvents`, and `lastOnchainNavMicroUsdc` (exact NAV watermark for yield splitting across Curve swap fees).
+- Planned for `relay_to_group` (§3.3): `members.group_conversation_id`, saved from group tool calls.
 
 ### 4.3 Tool API for Keiki
 - `POST /tools/<name>` routes for all tools in §5.2 plus `POST /tools/harvest_yield`, verifying `KEIKI_WEBHOOK_SECRET` (header or HMAC-SHA256) and resolving `ctx.channel.userId` → member.
@@ -127,7 +142,7 @@ Implemented as an Express + TypeScript service in [`backend/`](backend/README.md
 - Registered with Keiki as webhook tools (`executionType: "webhook"`).
 
 ### 4.4 Keiki notices
-- `notifyAgent(conversationId, text)` → `POST /api/v1/developer/agents/:id/notice`. Sent when a payment settles, expires, is refunded/disputed, or when a proposal vote passes.
+- `notifyAgent(conversationId, text)` → `POST /api/v1/developer/agents/:id/notice`. Sent when a payment settles, expires, is refunded/disputed, or when a proposal vote passes. Planned: a member relays a message from a 1:1 chat (§3.3).
 - Needs `KEIKI_API_KEY` with `agents:write`.
 
 ### 4.5 Chain relayer
@@ -157,6 +172,8 @@ Implemented as an Express + TypeScript service in [`backend/`](backend/README.md
 - [x] Execution: `FundVault.setWeights` + `rebalance` after a passed vote
 - [x] Tool routes for every tool in §5.2 (plus `harvest_yield`), with Keiki request verification and sender → member
 - [x] Keiki notices: payment settled/expired/refunded/disputed, vote passed
+- [ ] `relay_to_group` (§3.3): save `group_conversation_id` from group tool calls, checks, rate limit, notice, return `outcome`
+- [ ] Check that the notice endpoint accepts an `imsg:chat:<id>` group identity in `phone` (the docs only show E.164 numbers)
 - [ ] Indexer for FundVault and YieldDistributor events
 - [ ] Cron harvest so accrual is booked even when nobody acts
 - [ ] Hosting on a public HTTPS URL for the demo (Render Blueprint ready in `render.yaml`)
@@ -188,6 +205,7 @@ The Keiki agent lives in `agent/`. Its config is synced with `@onkeiki/agents` (
 | `record_vote` | Cast the sender's weighted vote | allow (sender only) |
 | `execute_reallocation` | `FundVault.setWeights` + `rebalance` | `approval: "ask"`, `approvalProof: "verified"` |
 | `set_mock_apy` | `YieldDistributor.setApr` demo knob | admin scope only |
+| `relay_to_group` | Pass a member's message from their 1:1 chat to their group (§3.3) | allow (sender's own group only; backend rate limit) |
 
 Keiki built-ins used: `send_direct_message`, `ask_question`.
 
@@ -209,6 +227,7 @@ Keiki built-ins used: `send_direct_message`, `ask_question`.
 - [ ] `execute_reallocation` gated with `approval: "ask"`; `set_mock_apy` admin only
 - [ ] Turn on Memory (remember members) and Loops (6 h yield check)
 - [ ] Payment-link flow: confirm amount → DM link → group recap
+- [ ] Relay flow: confirm text in the 1:1 chat → `relay_to_group` → credited post in the group
 - [ ] Proposal judgement (threshold, cooldown) and polls with `ask_question`
 - [ ] Vote nudges and outcome announcements
 - [ ] Agent config as code in `agent/` (`@onkeiki/agents` sync)
