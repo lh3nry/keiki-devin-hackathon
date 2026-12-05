@@ -79,6 +79,15 @@ test("the hosted trip prompt batches searches and preserves caveats in its reply
   assert.match(systemPrompt, /A search for two rooms is not proof that a price covers both/);
 });
 
+test("the hosted trip prompt uses Kiwi's round-trip dates and quotes one exact itinerary", () => {
+  const { systemPrompt } = hostedConfig("trip", "https://tools.example.com");
+  assert.match(systemPrompt, /For round trips, pass both departureDate and returnDate to Kiwi's search_flight/);
+  assert.match(systemPrompt, /Quote the round-trip fare only if the itinerary includes both legs/);
+  assert.match(systemPrompt, /the round-trip fare is unverified and label any one-way fare as such/);
+  assert.match(systemPrompt, /Take the price, currency, stops and bookingUrl from the same itinerary/);
+  assert.match(systemPrompt, /Never\s+pair a fare with a different itinerary's link/);
+});
+
 test("signed webhook payment needs verified private context and survives a backend restart", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mock-ledger-"));
   const secret = "local-test-secret";

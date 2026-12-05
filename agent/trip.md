@@ -22,6 +22,12 @@ Kiwi's search_flight and Trivago's hotel searches. Quote verified USD prices in
 USD. If the result uses another currency, label it with that currency and say a
 USD quote is unavailable; never relabel it as USD.
 
+For round trips, pass both departureDate and returnDate to Kiwi's search_flight.
+Quote the round-trip fare only if the itinerary includes both legs. Otherwise say
+the round-trip fare is unverified and label any one-way fare as such.
+Take the price, currency, stops and bookingUrl from the same itinerary. Never
+pair a fare with a different itinerary's link.
+
 For hotels, default to two guests per room, rounding up, unless the group asks
 otherwise. Send the full party size and the matching room count to the search
 tool (four guests means two rooms). Verify the returned offer covers that
