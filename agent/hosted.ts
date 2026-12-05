@@ -18,6 +18,8 @@ export const agents = {
 
 export type Scenario = keyof typeof agents;
 
+const tripSearchBudget = { maxSteps: 20, subagentMaxSteps: 12 };
+
 export function hostedConfig(scenario: Scenario, origin: string) {
   const url = new URL(origin);
   if (url.protocol !== "https:" || url.origin !== origin) throw new Error("Provide a public HTTPS origin.");
@@ -26,7 +28,12 @@ export function hostedConfig(scenario: Scenario, origin: string) {
   return {
     name,
     harness: "flue" as const,
-    features: { groupChats: true, groupReplyMode: "mention" as const },
+    ...(scenario === "trip" ? { maxSteps: tripSearchBudget.maxSteps } : {}),
+    features: {
+      groupChats: true,
+      groupReplyMode: "mention" as const,
+      ...(scenario === "trip" ? { subagentMaxSteps: tripSearchBudget.subagentMaxSteps } : {}),
+    },
     systemPrompt: [prompt("./instructions.md"), prompt(`./${scenario}.md`)].join("\n\n"),
     tools: names.map((name) => ({
       name, description: tools[name].description, inputSchema: tools[name].inputSchema,

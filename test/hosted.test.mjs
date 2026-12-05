@@ -17,7 +17,12 @@ test("hosted agents enable mention-only group chats and attach just their scenar
   for (const [scenario, names] of Object.entries(subsets)) {
     const config = hostedConfig(scenario, "https://tools.example.com");
     assert.equal(config.harness, "flue");
-    assert.deepEqual(config.features, { groupChats: true, groupReplyMode: "mention" });
+    assert.deepEqual(config.features, {
+      groupChats: true,
+      groupReplyMode: "mention",
+      ...(scenario === "trip" ? { subagentMaxSteps: 12 } : {}),
+    });
+    assert.equal(config.maxSteps, scenario === "trip" ? 20 : undefined);
     assert.deepEqual(config.tools.map(({ name }) => name), names);
     assert.ok(config.tools.every((tool) => tool.webhookUrl === `https://tools.example.com/tools/${tool.name}`));
     assert.match(config.systemPrompt, /later message in the same\s+private chat/);
@@ -64,6 +69,14 @@ test("the hosted trip prompt requires USD quotes, matching hotel occupancy, and 
   assert.match(systemPrompt, /two guests per room, rounding up[\s\S]+matching room count[\s\S]+total for all rooms and nights/);
   assert.match(systemPrompt, /single-room or\s+nightly rate[\s\S]+full total is unverified/);
   assert.match(systemPrompt, /plain text only: no emojis or Markdown/);
+});
+
+test("the hosted trip prompt batches searches and preserves caveats in its reply", () => {
+  const { systemPrompt } = hostedConfig("trip", "https://tools.example.com");
+  assert.match(systemPrompt, /bundle the requested searches into one delegated\s+task/);
+  assert.match(systemPrompt, /Carry every tool or worker caveat[\s\S]+including\s+unverified totals, currency and availability/);
+  assert.match(systemPrompt, /Never present an unconfirmed price\s+as a firm total/);
+  assert.match(systemPrompt, /A search for two rooms is not proof that a price covers both/);
 });
 
 test("signed webhook payment needs verified private context and survives a backend restart", async (t) => {
