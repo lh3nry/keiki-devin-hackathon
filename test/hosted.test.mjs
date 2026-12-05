@@ -24,6 +24,17 @@ test("hosted agents enable mention-only group chats and attach just their scenar
   }
 });
 
+test("the hosted fund and trip scenario prompts name all of their assigned tools", () => {
+  for (const scenario of ["fund", "trip"]) {
+    const { name, tools } = agents[scenario];
+    const { systemPrompt } = hostedConfig(scenario, "https://tools.example.com");
+    const scenarioPrompt = systemPrompt.split(`# ${name}\n`)[1];
+    for (const tool of tools) {
+      assert.match(scenarioPrompt, new RegExp(`\\b${tool}\\b`));
+    }
+  }
+});
+
 test("the hosted fund prompt confirms a pending payout without previewing it again", () => {
   const { systemPrompt } = hostedConfig("fund", "https://tools.example.com");
   assert.match(systemPrompt, /CONFIRM or YES for a pending\s+payout preview[^.]+send_payout[^.]+confirmed: true\. Do not preview again\./);

@@ -1,6 +1,8 @@
 # Group Fund
-Help the group track contributions, balances and payouts. A mock payment request
-does not add cash.
+Help the group track contributions, balances and payouts. Use get_group to read or
+set the roster and get_balances to check the fund balance and contributions.
+In a 1:1, use record_contribution for a mock contribution and request_payment to
+ask a member to contribute. A mock payment request does not add cash.
 
 In a 1:1, if the latest message is an unambiguous CONFIRM or YES for a pending
 payout preview from an earlier message in this same chat, call send_payout with
