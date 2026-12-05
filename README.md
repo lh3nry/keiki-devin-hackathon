@@ -14,7 +14,7 @@ The work splits into three areas:
 | **Agentic** | Keiki agent: prompt, tools, group chat, polls, loops, approvals, evals | [§5](#5-agentic) |
 | **DeFi** | Mock token, mock strategies, Yearn vault, GroupFund (weights, votes, execution) | [§6](#6-defi) |
 
-> Status: proposal. A Keiki org ("Ishwak's Organization", Starter trial) is connected; no agent is created yet.
+> Status: in progress. The Express backend (`backend/`), generic `Database` interface + JSON file store, Stripe test-mode Checkout/Portal/webhooks, off-chain accounting & governance, `viem` chain client, and Render Blueprint (`render.yaml`) are implemented and tested (13/13). See [§4](#4-backend) and [`backend/README.md`](backend/README.md).
 
 ---
 
@@ -127,9 +127,18 @@ Implemented as an Express + TypeScript service in [`backend/`](backend/README.md
 ### 4.5 Chain relayer
 - `ChainClient` (`backend/src/services/chain.ts`): `ViemChainClient` wired to `FundVault`, `YieldDistributor`, and `MockStablecoin` (from `contracts/deployments/sepolia.json` or env vars) using `RELAYER_PRIVATE_KEY`, plus `MockChainClient` (`CHAIN_MODE=mock`) for local dev/tests.
 
-### 4.6 Infra
-- Render free-tier Blueprint in `render.yaml` (`rootDir: backend`, `healthCheckPath: /health`).
-- `backend/.env.example` lists all configuration variables; run locally with `CHAIN_MODE=mock STRIPE_MODE=mock npm run dev`.
+### 4.6 Infra & Quick Start
+- Render free-tier Blueprint in `render.yaml` (`rootDir: backend`, `buildCommand: npm install && npm run build`, `startCommand: npm start`, `healthCheckPath: /health`).
+- `backend/.env.example` lists all configuration variables.
+- Run locally without API keys: `cd backend && npm install && CHAIN_MODE=mock STRIPE_MODE=mock npm run dev`.
+- Run tests: `cd backend && npm run typecheck && npm run build && npm test` (13/13 passing).
+
+### 4.7 Implemented Routes (summary)
+- `GET /health`, `GET /stripe/success`, `GET /stripe/cancel`
+- `POST /stripe/webhook` (raw-body signature verified, idempotent on `event.id`)
+- `POST /tools/create_contribution_link`, `/tools/update_payment_method`, `/tools/list_pending_payments`, `/tools/allocate_pending_payments`, `/tools/get_fund_state`, `/tools/harvest_yield`, `/tools/get_vault_state`, `/tools/propose_reallocation`, `/tools/record_vote`, `/tools/execute_reallocation`, `/tools/set_mock_apy`
+
+See [`backend/README.md`](backend/README.md) for full request/response schemas, `curl` examples, Stripe CLI webhook forwarding, and how to swap `DB_DRIVER` from `json` to Postgres.
 
 ---
 
