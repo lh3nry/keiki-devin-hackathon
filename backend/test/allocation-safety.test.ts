@@ -1,0 +1,233 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { after, before, beforeEach, describe, it } from "node:test";
+import { createApp } from "../src/app.js";
+import { JsonFileDatabase } from "../src/db/index.js";
+import { ChainTxError, MockChainClient, ViemChainClient, type ChainMutationResult } from "../src/services/chain.js";
+import type { AppConfig } from "../src/services/config.js";
+import type { KeikiService } from "../src/services/keiki.js";
+import { MockStripeService } from "../src/services/stripe.js";
+
+const CONVERSATION = "conv_alloc";
+
+class SilentKeiki implements KeikiService {
+  readonly isConfigured = true;
+  async notifyAgent() {
+    return { delivered: true, status: 200 };
+  }
+  verifyToolRequest(): boolean {
+    return true;
+  }
+}
+
+/** Mock chain whose deposit is slow and can be told to fail. */
+class ControlledChain extends MockChainClient {
+  depositCalls = 0;
+  failWith?: Error;
+
+  override async mintAndDeposit(amount: bigint): Promise<ChainMutationResult> {
+    this.depositCalls += 1;
+    await new Promise((r) => setTimeout(r, 50));
+    if (this.failWith) throw this.failWith;
+    return super.mintAndDeposit(amount);
+  }
+}
+
+function makeConfig(dbFilePath: string): AppConfig {
+  return {
+    port: 0,
+    nodeEnv: "test",
+    publicBaseUrl: "http://localhost:3000",
+    dbDriver: "json",
+    dbFilePath,
+    stripeMode: "mock",
+    stripeSuccessUrl: "http://localhost:3000/stripe/success",
+    stripeCancelUrl: "http://localhost:3000/stripe/cancel",
+    minContributionCents: 100,
+    maxContributionCents: 50_000,
+    keikiApiBaseUrl: "https://api.onkeiki.com",
+    adminSenderIds: new Set(),
+    chainMode: "mock",
+    sepoliaRpcUrl: "http://127.0.0.1:8545",
+    explorerTxBaseUrl: "https://sepolia.etherscan.io/tx/",
+    proposalThresholdBps: 5100,
+    proposalDeadlineHours: 24,
+    maxWeightShiftBps: 5000,
+  };
+}
+
+describe("allocate_pending_payments safety", () => {
+  let tmpDir: string;
+  let server: http.Server;
+  let baseUrl: string;
+  let db: JsonFileDatabase;
+  let chain: ControlledChain;
+
+  before(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "gf-alloc-"));
+    const dbPath = path.join(tmpDir, "db.json");
+    db = new JsonFileDatabase(dbPath);
+    await db.init();
+    chain = new ControlledChain();
+    const app = createApp({
+      config: makeConfig(dbPath),
+      db,
+      chain,
+      stripe: new MockStripeService(),
+      keiki: new SilentKeiki(),
+    });
+    server = app.listen(0);
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Failed to bind test server");
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+  });
+
+  after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await db.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    chain.depositCalls = 0;
+    chain.failWith = undefined;
+  });
+
+  let seq = 0;
+  async function seedSettledPayment(amountCents: number) {
+    seq += 1;
+    const member = await db.upsertMember({ keikiSenderId: `sender_${seq}`, conversationId: CONVERSATION });
+    return db.createPayment({
+      stripeEventId: `evt_${seq}`,
+      memberId: member.id,
+      conversationId: CONVERSATION,
+      amountCents,
+      status: "settled",
+    });
+  }
+
+  async function allocate() {
+    const res = await fetch(`${baseUrl}/tools/allocate_pending_payments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversation_id: CONVERSATION }),
+    });
+    return { status: res.status, json: (await res.json()) as Record<string, any> };
+  }
+
+  async function statusOf(id: string) {
+    return (await db.getPaymentById(id))?.status;
+  }
+
+  it("deposits each payment once when two allocations race", async () => {
+    const a = await seedSettledPayment(2000);
+    const b = await seedSettledPayment(3000);
+
+    const [r1, r2] = await Promise.all([allocate(), allocate()]);
+
+    assert.equal(chain.depositCalls, 1);
+    assert.deepEqual([r1.json.allocated, r2.json.allocated].sort(), [false, true]);
+    assert.equal(await statusOf(a.id), "allocated");
+    assert.equal(await statusOf(b.id), "allocated");
+  });
+
+  it("releases the payments when the deposit provably did not land", async () => {
+    const p = await seedSettledPayment(1500);
+    chain.failWith = new ChainTxError("deposit tx 0xabc reverted.", "0xabc");
+
+    const res = await allocate();
+
+    assert.equal(res.status, 500);
+    assert.equal(await statusOf(p.id), "settled");
+
+    chain.failWith = undefined;
+    const retry = await allocate();
+    assert.equal(retry.json.allocated, true);
+    assert.equal(await statusOf(p.id), "allocated");
+  });
+
+  it("keeps the payments claimed when the deposit outcome is unknown", async () => {
+    const p = await seedSettledPayment(1200);
+    chain.failWith = new ChainTxError("deposit tx 0xdef outcome unknown: timeout", "0xdef", true);
+
+    const res = await allocate();
+
+    assert.equal(res.status, 502);
+    assert.match(res.json.error, /0xdef/);
+    assert.equal(await statusOf(p.id), "allocating");
+
+    chain.failWith = undefined;
+    const retry = await allocate();
+    assert.equal(retry.json.allocated, false);
+    assert.equal(chain.depositCalls, 1);
+  });
+});
+
+describe("ViemChainClient receipt checks", () => {
+  function clientWithReceipt(waitForTransactionReceipt: () => Promise<unknown>) {
+    const client = new ViemChainClient(makeConfig("/tmp/unused.json"));
+    (client as any).getPublicClient = () => ({ waitForTransactionReceipt });
+    return client as any;
+  }
+
+  it("throws a certain error on a reverted receipt", async () => {
+    const client = clientWithReceipt(async () => ({ status: "reverted", logs: [] }));
+    await assert.rejects(client.waitForSuccess("0x01", "deposit"), (err: unknown) => {
+      assert.ok(err instanceof ChainTxError);
+      assert.equal(err.uncertain, false);
+      return true;
+    });
+  });
+
+  it("throws an uncertain error when the receipt wait fails", async () => {
+    const client = clientWithReceipt(async () => {
+      throw new Error("timed out");
+    });
+    await assert.rejects(client.waitForSuccess("0x02", "deposit"), (err: unknown) => {
+      assert.ok(err instanceof ChainTxError);
+      assert.equal(err.uncertain, true);
+      return true;
+    });
+  });
+});
+
+describe("Stripe webhook error handling", () => {
+  it("answers 500 instead of crashing when the duplicate check throws", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "gf-webhook-"));
+    const dbPath = path.join(tmpDir, "db.json");
+    const db = new JsonFileDatabase(dbPath);
+    await db.init();
+    db.hasProcessedStripeEvent = async () => {
+      throw new Error("db unreadable");
+    };
+    const app = createApp({
+      config: makeConfig(dbPath),
+      db,
+      chain: new MockChainClient(),
+      stripe: new MockStripeService(),
+      keiki: new SilentKeiki(),
+    });
+    const server = app.listen(0);
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Failed to bind test server");
+
+    try {
+      const res = await fetch(`http://127.0.0.1:${addr.port}/stripe/webhook`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "stripe-signature": "t=1,v1=fake" },
+        body: JSON.stringify({ id: "evt_x", type: "checkout.session.expired", data: { object: {} } }),
+      });
+      assert.equal(res.status, 500);
+      assert.match(((await res.json()) as { error: string }).error, /db unreadable/);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await db.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
