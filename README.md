@@ -302,7 +302,7 @@ action, reply `CONFIRM` only after checking the amount and recipient.
 - **Group trip:** “Alex, Jordan, and Sam are splitting an Airbnb that Alex
   paid $100 for. Split it equally and tell us who owes whom.” The shares add
   up to $100 and no payment action occurs.
-- **Secret Santa:** “Draw Secret Santa for Alex, Jordan, and Sam with a $25
-  limit. Keep the pairings private.” In a 1:1 ask for a $25 mock collection from
-  Alex. Check that the request waits for its own confirmation and that no pairing
-  is revealed in the group. A request does not fund the mock purchase pool.
+- **Secret Santa:** In a 1:1, ask to draw for Alex, Jordan, and Sam with a
+  $25 limit and simulate collecting $25 from Alex. Confirm the collection, then
+  ask to preview a $20 mock gift for Sam in the same chat. A confirmed collection
+  funds the mock pool; an ordinary request does not. No pairing is published.

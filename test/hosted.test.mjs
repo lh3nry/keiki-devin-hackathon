@@ -100,3 +100,25 @@ test("Secret Santa draw never returns the assignment list to the model", async (
     mock: true, budgetCents: 4000, participantCount: 4,
   });
 });
+
+test("Secret Santa's own tools can fund and purchase a mock gift after separate confirmations", async () => {
+  const { MockLedger } = await import("../backend/ledger.ts");
+  const { tools } = await import("../backend/tools.ts");
+  const ledger = new MockLedger();
+  const call = (name, input, id, reply = "CONFIRM", direct = true) => {
+    assert.ok(agents.santa.tools.includes(name));
+    return tools[name].run(ledger, input, { direct, id, reply });
+  };
+  call("draw_secret_santa", { budgetCents: 4000 }, "1");
+  const collection = { person: "Alex", amountCents: 4000, pool: "santa", collect: true };
+  const gift = { person: "Sam", amountCents: 4000, item: "Mug" };
+  assert.equal(call("request_payment", { ...collection, confirmed: false }, "2").action.kind, "contribution");
+  assert.throws(() => call("purchase_gift", { ...gift, confirmed: false }, "2"), /Not enough money/);
+  assert.throws(() => call("request_payment", { ...collection, confirmed: true }, "3", "CONFIRM", false), /private 1:1/);
+  assert.throws(() => call("request_payment", { ...collection, pool: "fund", confirmed: true }, "3"), /only available/);
+  assert.throws(() => call("request_payment", { ...collection, collect: false, confirmed: true }, "3"), /exact action/);
+  assert.equal(call("request_payment", { ...collection, confirmed: true }, "3").status, "recorded");
+  assert.equal(call("purchase_gift", { ...gift, confirmed: false }, "4").status, "confirmation_required");
+  assert.throws(() => call("purchase_gift", { ...gift, confirmed: true }, "4"), /separate confirmation/);
+  assert.equal(call("purchase_gift", { ...gift, confirmed: true }, "5").status, "recorded");
+});

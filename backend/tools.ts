@@ -44,9 +44,12 @@ export const tools = {
     }),
   record_contribution: define("Preview or record a mock contribution in a private chat.", z.strictObject({ ...payment, pool }),
     (ledger, { confirmed, ...input }, turn) => ledger.payment({ kind: "contribution", ...input }, confirmation(confirmed, turn))),
-  request_payment: define("Preview or record a mock request in a private chat. No message is sent and no cash is added.",
-    z.strictObject({ ...payment, pool }),
-    (ledger, { confirmed, ...input }, turn) => ledger.payment({ kind: "request", ...input }, confirmation(confirmed, turn))),
+  request_payment: define("Preview or record a mock request in a private chat. A request sends nothing and adds no cash. Set collect: true only to simulate collecting the amount into the Secret Santa pool.",
+    z.strictObject({ ...payment, pool, collect: z.boolean().optional() }),
+    (ledger, { confirmed, collect, ...input }, turn) => {
+      if (collect && input.pool !== "santa") throw new Error("Mock collection is only available for the Secret Santa pool.");
+      return ledger.payment({ kind: collect ? "contribution" : "request", ...input }, confirmation(confirmed, turn));
+    }),
   send_payout: define("Preview or record a mock payout from the fund in a private chat.", z.strictObject(payment),
     (ledger, { confirmed, ...input }, turn) => ledger.payment({ kind: "payout", ...input }, confirmation(confirmed, turn))),
   purchase_gift: define("Preview or record a mock gift purchase from the Santa pool in a private chat. No order is placed.",
