@@ -488,13 +488,25 @@ describe("Multi-scenario payment integration (Fund, Trip, Secret Santa)", () => 
   });
 
   it("credits the target payer on fund request_payment, debits refunded Santa pool, and serializes concurrent payouts", async () => {
-    // 1. Alice requests a fund payment from Bob -> Bob gets the principal, not Alice
+    // 1. Alice requests a fund payment from Bob: rejected without payer_sender_id, succeeds with it -> Bob gets principal
     const fundConv = "chat-fund-payer-1";
+    const missingSender = await postJson("/tools/request_payment", {
+      conversation_id: fundConv,
+      sender_id: "alice-sender",
+      sender_name: "Alice",
+      person: "Bob",
+      amountCents: 5000,
+      pool: "fund",
+      confirmed: true,
+    });
+    assert.equal(missingSender.status, 400);
+
     const reqPay = await postJson("/tools/request_payment", {
       conversation_id: fundConv,
       sender_id: "alice-sender",
       sender_name: "Alice",
       person: "Bob",
+      payer_sender_id: "bob-sender",
       amountCents: 5000,
       pool: "fund",
       confirmed: true,

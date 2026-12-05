@@ -1024,6 +1024,7 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
   // 16. request_payment (reuses Stripe Checkout + webhook settlement across Fund, Trip, Santa)
   const requestPaymentSchema = z.object({
     person: z.string().trim().min(1).max(80),
+    payer_sender_id: z.string().trim().min(1).max(128).optional(),
     amountCents: z.number().int().positive().optional(),
     amount_cents: z.number().int().positive().optional(),
     pool: z.enum(["fund", "santa", "trip"]).optional(),
@@ -1080,20 +1081,39 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
       const existingMembers = await db.listMembers(ctx.conversationId);
       const matchedMember = existingMembers.find(
         (m) =>
+          (parsed.data.payer_sender_id &&
+            m.keikiSenderId.trim().toLowerCase() === parsed.data.payer_sender_id.trim().toLowerCase()) ||
           m.displayName?.trim().toLowerCase() === personLower ||
           m.keikiSenderId.trim().toLowerCase() === personLower,
       );
       const isSelfRequest =
         Boolean(ctx.senderId) &&
         (ctx.displayName?.trim().toLowerCase() === personLower ||
-          ctx.senderId?.trim().toLowerCase() === personLower);
+          ctx.senderId?.trim().toLowerCase() === personLower ||
+          (Boolean(parsed.data.payer_sender_id) &&
+            ctx.senderId?.trim().toLowerCase() === parsed.data.payer_sender_id?.trim().toLowerCase()));
+
+      const resolvedSenderId =
+        parsed.data.payer_sender_id ?? (isSelfRequest && ctx.senderId ? ctx.senderId : undefined);
+      if (
+        pool === "fund" &&
+        !resolvedSenderId &&
+        (!matchedMember || matchedMember.keikiSenderId.startsWith("member:"))
+      ) {
+        throw new HttpError(
+          400,
+          "Fund contributions require an existing member, self-request, or payer_sender_id so voting weight stays linked to the payer.",
+        );
+      }
+
       const member =
-        matchedMember ??
-        (await db.upsertMember({
-          keikiSenderId: isSelfRequest && ctx.senderId ? ctx.senderId : `member:${personLower}`,
-          conversationId: ctx.conversationId,
-          displayName: person,
-        }));
+        matchedMember && !matchedMember.keikiSenderId.startsWith("member:")
+          ? matchedMember
+          : await db.upsertMember({
+              keikiSenderId: resolvedSenderId ?? `member:${personLower}`,
+              conversationId: ctx.conversationId,
+              displayName: person,
+            });
 
       const titleByPool: Record<ScenarioPool, string> = {
         fund: "Group Fund Contribution (Testnet)",
