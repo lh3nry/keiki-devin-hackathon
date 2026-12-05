@@ -744,11 +744,21 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
     "/relay_to_group",
     asyncHandler(async (req, res) => {
       const ctx = extractToolContext(req, false);
-      const body = (req.body ?? {}) as { context?: { internal?: boolean } };
+      const body = (req.body ?? {}) as {
+        context?: { internal?: boolean; channel?: { isDirect?: boolean } };
+      };
       if (body.context?.internal === true || req.header("x-orchid-internal") === "true") {
         throw new HttpError(403, "Relays are not sent from steered or test turns.");
       }
-      if (isGroupConversation(ctx.conversationId)) {
+      if (isGroupConversation(ctx.conversationId) || body.context?.channel?.isDirect === false) {
+        // Remember the sender's group so later relays from their 1:1 chat can find it
+        if (ctx.senderId) {
+          await db.upsertMember({
+            keikiSenderId: ctx.senderId,
+            conversationId: ctx.conversationId,
+            displayName: ctx.displayName,
+          });
+        }
         throw new HttpError(400, "relay_to_group only works from a 1:1 chat.");
       }
       const parsed = relayToGroupSchema.safeParse(ctx.args);

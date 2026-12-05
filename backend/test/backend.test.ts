@@ -399,6 +399,8 @@ describe("End-to-end HTTP flows", () => {
     assert.equal((await relay(direct, "again")).status, 429);
     assert.equal((await relay({ phone: "+15559999999" }, "hi")).status, 403);
     assert.equal((await relay({ phone: "imsg:chat:group1", userId: "+15550001111" }, "hi")).status, 400);
+    assert.equal((await relay({ phone: "imsg:chat:group2", userId: "+15552222222" }, "hi")).status, 400);
+    assert.equal((await db.getMemberByKeikiSenderId("+15552222222", "imsg:chat:group2"))?.conversationId, "imsg:chat:group2");
     assert.equal((await relay({ ...direct, internal: true }, "hi")).status, 403);
     assert.equal((await relay(direct, "   ")).status, 400);
     assert.equal((await relay(direct, "x".repeat(501))).status, 400);

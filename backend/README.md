@@ -91,7 +91,7 @@ or flat fields (`sender_id`, `conversation_id`, `display_name`, plus tool argume
 | `POST /tools/record_vote` | `{ proposal_id, support }` | Records the authenticated sender's own weighted vote; auto-marks `passed` and notifies Keiki when `yes >= thresholdBps` |
 | `POST /tools/execute_reallocation` | `{ proposal_id }` | Executes a `passed` proposal onchain (`setWeights` + `rebalance`) and reconciles pre-rebalance yield |
 | `POST /tools/set_mock_apy` | `{ symbol \| strategy \| vault, apr_bps }` | Admin-only (`ADMIN_SENDER_IDS`) demo knob calling `YieldDistributor.setApr` |
-| `POST /tools/relay_to_group` | `{ text }` | From a 1:1 chat, sends a Keiki notice to the sender's group (found from their member record) so the agent passes the message on. Refuses group chats, steered turns, non-members, empty or >500-char text, and more than one relay per sender per minute. Returns the notice `outcome` (`ran` \| `queued` \| `unavailable`) |
+| `POST /tools/relay_to_group` | `{ text }` | From a 1:1 chat, sends a Keiki notice to the sender's group (found from their member record) so the agent passes the message on. Refuses group chats (but records the sender's membership of that group), steered turns, non-members, empty or >500-char text, and more than one relay per sender per minute. Returns the notice `outcome` (`ran` \| `queued` \| `unavailable`) |
 
 ### Example `curl` Flow (Mock Mode)
 
