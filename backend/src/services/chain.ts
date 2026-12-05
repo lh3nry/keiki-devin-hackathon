@@ -397,6 +397,9 @@ export class ViemChainClient implements ChainClient {
       args: [amountMicroUsdc, recipient, minOut],
     });
     const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
+    if (receipt.status !== "success") {
+      throw new Error(`FundVault.withdraw transaction reverted (${txHash})`);
+    }
 
     const logs = parseEventLogs({
       abi: FUND_VAULT_ABI,
@@ -404,25 +407,14 @@ export class ViemChainClient implements ChainClient {
       eventName: "Withdrawn",
     });
     const evt = logs[0];
-    if (evt) {
-      return {
-        txHash,
-        amountOutMicroUsdc: evt.args.amountOut.toString(),
-        valueBeforeMicroUsdc: evt.args.valueBefore.toString(),
-        valueAfterMicroUsdc: evt.args.valueAfter.toString(),
-      };
+    if (!evt) {
+      throw new Error(`FundVault.withdraw succeeded without emitting Withdrawn event (${txHash})`);
     }
-
-    const totalAfter = await publicClient.readContract({
-      address: dep.fundVault,
-      abi: FUND_VAULT_ABI,
-      functionName: "totalValue",
-    });
     return {
       txHash,
-      amountOutMicroUsdc: amountMicroUsdc.toString(),
-      valueBeforeMicroUsdc: (totalAfter + amountMicroUsdc).toString(),
-      valueAfterMicroUsdc: totalAfter.toString(),
+      amountOutMicroUsdc: evt.args.amountOut.toString(),
+      valueBeforeMicroUsdc: evt.args.valueBefore.toString(),
+      valueAfterMicroUsdc: evt.args.valueAfter.toString(),
     };
   }
 }
