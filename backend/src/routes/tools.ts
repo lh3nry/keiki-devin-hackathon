@@ -178,14 +178,11 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
       const inGroup =
         isGroupConversation(ctx.conversationId) || body.context?.channel?.isDirect === false;
       if (inGroup && ctx.senderId) {
-        const existing = await db.getMemberByKeikiSenderId(ctx.senderId, ctx.conversationId);
-        if (!existing) {
-          await db.upsertMember({
-            keikiSenderId: ctx.senderId,
-            conversationId: ctx.conversationId,
-            displayName: ctx.displayName,
-          });
-        }
+        await db.upsertMember({
+          keikiSenderId: ctx.senderId,
+          conversationId: ctx.conversationId,
+          displayName: ctx.displayName,
+        });
       }
     }, true),
   );
@@ -784,6 +781,7 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         .filter(
           (m) =>
             m.keikiSenderId === memberSenderId &&
+            !m.leftGroupAt &&
             ![ctx.conversationId, senderId, memberSenderId].includes(m.conversationId),
         )
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));

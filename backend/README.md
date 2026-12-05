@@ -69,7 +69,7 @@ Handled Stripe events:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/keiki/events` | Keiki event destination (`Keiki-Signature` verified via `KEIKI_EVENTS_SECRET`). On `keiki.conversation.participant_joined` it records the participant as a member of that group, so `relay_to_group` can find a member's group without them using a tool there first. Subscribe in the Keiki dashboard (Event webhooks → participants joined); it needs Group chats on the agent and an iMessage line that reports membership. |
+| `POST` | `/keiki/events` | Keiki event destination (`Keiki-Signature` verified via `KEIKI_EVENTS_SECRET`; refused when unset). On `keiki.conversation.participant_joined` it records the participant as a member of that group, and on `participant_left` it stops relaying for them, so `relay_to_group` can find a member's group without them using a tool there first. Subscribe in the Keiki dashboard (Event webhooks → participants joined); it needs Group chats on the agent and an iMessage line that reports membership. |
 
 ### Keiki Tool Routes (`POST /tools/*`)
 

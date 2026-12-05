@@ -10,6 +10,8 @@ export interface Member {
   accruedYieldMicroUsdc: string;
   /** Curve swap costs borne by this member on deposits and rebalances, in micro-USDC; may be negative if a swap paid a bonus. */
   swapCostMicroUsdc?: string;
+  /** Set when a participant_left event reports they left this group; cleared when they're seen in it again. */
+  leftGroupAt?: string;
   createdAt: string;
   updatedAt: string;
 }

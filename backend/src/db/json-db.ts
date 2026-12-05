@@ -157,6 +157,7 @@ export class JsonFileDatabase implements Database {
         if (input.stripeCustomerId !== undefined) {
           existing.stripeCustomerId = input.stripeCustomerId;
         }
+        delete existing.leftGroupAt;
         existing.updatedAt = now;
         return structuredClone(existing);
       }
@@ -180,7 +181,7 @@ export class JsonFileDatabase implements Database {
   async updateMember(
     id: string,
     patch: Partial<
-      Pick<Member, "displayName" | "stripeCustomerId" | "principalMicroUsdc" | "accruedYieldMicroUsdc" | "swapCostMicroUsdc">
+      Pick<Member, "displayName" | "stripeCustomerId" | "principalMicroUsdc" | "accruedYieldMicroUsdc" | "swapCostMicroUsdc" | "leftGroupAt">
     >,
   ): Promise<Member> {
     return this.enqueueWrite(() => {

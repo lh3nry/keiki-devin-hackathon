@@ -84,6 +84,7 @@ function makeTestConfig(dbFilePath: string): AppConfig {
     keikiApiBaseUrl: "https://api.onkeiki.com",
     adminSenderIds: new Set(["admin_1"]),
     senderAliases: { "henry@example.com": "+15550001111" },
+    keikiEventsSecret: "whsec_test",
     chainMode: "mock",
     sepoliaRpcUrl: "http://127.0.0.1:8545",
     explorerTxBaseUrl: "https://sepolia.etherscan.io/tx/",
@@ -378,17 +379,25 @@ describe("End-to-end HTTP flows", () => {
   });
 
   it("records group membership from Keiki participant_joined events", async () => {
-    const post = (event: Record<string, unknown>) =>
-      fetch(`${baseUrl}/keiki/events`, {
+    const post = (event: Record<string, unknown>, secret = "whsec_test") => {
+      const body = JSON.stringify(event);
+      const t = Math.floor(Date.now() / 1000);
+      const sig = crypto.createHmac("sha256", secret).update(`${t}.${body}`).digest("hex");
+      return fetch(`${baseUrl}/keiki/events`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(event),
+        headers: { "Content-Type": "application/json", "Keiki-Signature": `t=${t},v1=${sig}` },
+        body,
       });
+    };
     const joined = { type: "keiki.conversation.participant_joined", conversationId: "imsg:chat:evgroup", participant: "+15553334444", isSelf: false };
     assert.equal((await post(joined)).status, 200);
     assert.ok(await db.getMemberByKeikiSenderId("+15553334444", "imsg:chat:evgroup"));
     assert.equal((await post({ ...joined, participant: "+15550000000", isSelf: true })).status, 200);
     assert.equal(await db.getMemberByKeikiSenderId("+15550000000", "imsg:chat:evgroup"), null);
+    assert.equal((await post({ ...joined, participant: "+15559990000" }, "forged")).status, 401);
+    assert.equal(await db.getMemberByKeikiSenderId("+15559990000", "imsg:chat:evgroup"), null);
+    await post({ ...joined, type: "keiki.conversation.participant_left" });
+    assert.ok((await db.getMemberByKeikiSenderId("+15553334444", "imsg:chat:evgroup"))?.leftGroupAt);
   });
 
   it("relays a member's 1:1 message to their group and enforces relay limits", async () => {

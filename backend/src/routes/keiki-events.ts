@@ -46,12 +46,14 @@ export function createKeikiEventsRouter({ config, db }: KeikiEventsRouterDeps): 
 
   router.post("/", async (req, res, next) => {
     try {
-      if (config.keikiEventsSecret) {
-        const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
-        if (!verifyKeikiEventSignature(req.header("keiki-signature"), rawBody, config.keikiEventsSecret)) {
-          res.status(401).json({ error: "Invalid Keiki event signature." });
-          return;
-        }
+      if (!config.keikiEventsSecret) {
+        res.status(503).json({ error: "KEIKI_EVENTS_SECRET is not configured." });
+        return;
+      }
+      const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+      if (!verifyKeikiEventSignature(req.header("keiki-signature"), rawBody, config.keikiEventsSecret)) {
+        res.status(401).json({ error: "Invalid Keiki event signature." });
+        return;
       }
 
       const event = (req.body ?? {}) as ParticipantEvent;
@@ -62,6 +64,14 @@ export function createKeikiEventsRouter({ config, db }: KeikiEventsRouterDeps): 
         event.conversationId
       ) {
         await db.upsertMember({ keikiSenderId: event.participant, conversationId: event.conversationId });
+      } else if (
+        event.type === "keiki.conversation.participant_left" &&
+        !event.isSelf &&
+        event.participant &&
+        event.conversationId
+      ) {
+        const member = await db.getMemberByKeikiSenderId(event.participant, event.conversationId);
+        if (member) await db.updateMember(member.id, { leftGroupAt: new Date().toISOString() });
       }
       res.json({ ok: true });
     } catch (err) {
