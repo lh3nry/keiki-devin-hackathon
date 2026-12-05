@@ -310,6 +310,10 @@ describe("OpenAPI spec for Keiki import", () => {
       const spec = (await res.json()) as any;
       assert.equal(spec.servers[0].url, "https://fund.example");
       assert.equal(spec.paths["/tools/get_vault_state"].post.operationId, "get_vault_state");
+      assert.equal(Object.keys(spec.paths).length, 10);
+      assert.ok(!spec.paths["/tools/set_mock_apy"]);
+      const vote = spec.paths["/tools/record_vote"].post.requestBody.content["application/json"].schema;
+      assert.deepEqual(vote.required, ["proposal_id", "support", "sender_id"]);
       assert.equal(spec.components.securitySchemes.keikiSecret.name, "x-keiki-secret");
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

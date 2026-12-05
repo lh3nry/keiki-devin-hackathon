@@ -38,6 +38,8 @@ export interface AppConfig {
   keikiApiKey?: string;
   keikiAgentId?: string;
   keikiWebhookSecret?: string;
+  /** Log incoming /tools requests (secrets redacted). On unless LOG_TOOL_REQUESTS=false. */
+  logToolRequests?: boolean;
   adminSenderIds: Set<string>;
   chainMode: "live" | "mock";
   sepoliaRpcUrl: string;
@@ -168,6 +170,7 @@ export function loadConfig(): AppConfig {
     keikiApiKey: process.env.KEIKI_API_KEY || undefined,
     keikiAgentId: process.env.KEIKI_AGENT_ID || undefined,
     keikiWebhookSecret: process.env.KEIKI_WEBHOOK_SECRET || undefined,
+    logToolRequests: process.env.LOG_TOOL_REQUESTS !== "false",
     adminSenderIds,
     chainMode,
     sepoliaRpcUrl: process.env.SEPOLIA_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com",
