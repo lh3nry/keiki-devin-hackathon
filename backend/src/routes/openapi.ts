@@ -14,12 +14,7 @@ interface ToolSpec {
 const SENDER_ID: JsonSchema = {
   type: "string",
   description:
-    "Keiki sender id of the person you are answering (the member speaking now). Never another member's id.",
-};
-
-const CONVERSATION_ID: JsonSchema = {
-  type: "string",
-  description: "Id of the group conversation this fund belongs to. Always send the same value for the same group.",
+    "Who is speaking right now: their phone number or handle if you can see it, otherwise their name exactly as shown in the chat. Use the same value for the same person every time. Never another member's.",
 };
 
 const TOOLS: ToolSpec[] = [
@@ -127,7 +122,6 @@ const TOOLS: ToolSpec[] = [
 function operation(tool: ToolSpec) {
   const properties: Record<string, JsonSchema> = {
     ...(tool.properties ?? {}),
-    conversation_id: CONVERSATION_ID,
     sender_id: SENDER_ID,
   };
   const required = [...(tool.required ?? []), ...(tool.needsSender ? ["sender_id"] : [])];
