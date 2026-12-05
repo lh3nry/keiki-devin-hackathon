@@ -152,6 +152,8 @@ const relayToGroupSchema = z.object({
 
 const RELAY_RATE_LIMIT_MS = 60_000;
 
+type RelayEnvelope = { internal?: boolean; agentId?: string; channel?: { isDirect?: boolean } };
+
 function isGroupConversation(conversationId: string): boolean {
   return conversationId.startsWith("imsg:chat:");
 }
@@ -187,10 +189,11 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
   // Record which group each sender is in, so relay_to_group can find it from their 1:1 chat
   router.use(
     asyncHandler(async (req) => {
-      const body = (req.body ?? {}) as { context?: { channel?: { isDirect?: boolean } } };
+      type Envelope = { channel?: { isDirect?: boolean } };
+      const body = (req.body ?? {}) as { ctx?: Envelope; context?: Envelope };
       const ctx = extractToolContext(req, false);
       const inGroup =
-        isGroupConversation(ctx.conversationId) || body.context?.channel?.isDirect === false;
+        isGroupConversation(ctx.conversationId) || (body.ctx ?? body.context)?.channel?.isDirect === false;
       if (inGroup && ctx.senderId) {
         await db.upsertMember({
           keikiSenderId: ctx.senderId,
@@ -776,12 +779,14 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
     asyncHandler(async (req, res) => {
       const ctx = extractToolContext(req, false);
       const body = (req.body ?? {}) as {
-        context?: { internal?: boolean; agentId?: string; channel?: { isDirect?: boolean } };
+        ctx?: RelayEnvelope;
+        context?: RelayEnvelope;
       };
-      if (body.context?.internal === true || req.header("x-orchid-internal") === "true") {
+      const envelope = body.ctx ?? body.context;
+      if (envelope?.internal === true || req.header("x-orchid-internal") === "true") {
         throw new HttpError(403, "Relays are not sent from steered or test turns.");
       }
-      if (isGroupConversation(ctx.conversationId) || body.context?.channel?.isDirect === false) {
+      if (isGroupConversation(ctx.conversationId) || envelope?.channel?.isDirect === false) {
         throw new HttpError(400, "relay_to_group only works from a 1:1 chat.");
       }
       const parsed = relayToGroupSchema.safeParse(ctx.args);
@@ -791,7 +796,7 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
 
       const senderId = ctx.senderId || ctx.conversationId;
       const memberSenderId = config.senderAliases[senderId] ?? senderId;
-      const agentId = body.context?.agentId ?? config.keikiAgentId;
+      const agentId = envelope?.agentId ?? config.keikiAgentId;
       const scenarioGroup = agentId ? config.scenarioGroups[agentId] : undefined;
       const member = (await db.listMembers())
         .filter(

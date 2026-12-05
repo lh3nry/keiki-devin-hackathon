@@ -453,6 +453,13 @@ describe("End-to-end HTTP flows", () => {
       text: "Relay from a member, sent from their 1:1 chat: count me in",
       agentId: "agent_trip",
     });
+    const viaCtx = await fetch(`${baseUrl}/tools/relay_to_group`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ input: { text: "me too" }, ctx: { phone: "+15558881111", agentId: "agent_trip" } }),
+    });
+    assert.equal(viaCtx.status, 200);
+    assert.equal(keiki.notices.at(-1)?.conversationId, "imsg:chat:trip");
   });
 });
 
