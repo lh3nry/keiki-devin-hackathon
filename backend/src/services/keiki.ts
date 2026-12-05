@@ -17,12 +17,14 @@ export class HttpKeikiService implements KeikiService {
   private readonly apiKey?: string;
   private readonly agentId?: string;
   private readonly webhookSecret?: string;
+  private readonly requireAuth: boolean;
 
   constructor(config: AppConfig) {
     this.apiBaseUrl = config.keikiApiBaseUrl;
     this.apiKey = config.keikiApiKey;
     this.agentId = config.keikiAgentId;
     this.webhookSecret = config.keikiWebhookSecret;
+    this.requireAuth = config.nodeEnv === "production" || config.chainMode === "live";
   }
 
   get isConfigured(): boolean {
@@ -61,22 +63,23 @@ export class HttpKeikiService implements KeikiService {
   }
 
   verifyToolRequest(req: Request): boolean {
-    // If no secret is configured, allow local/dev requests
-    if (!this.webhookSecret) return true;
-
-    const secretBuf = Buffer.from(this.webhookSecret, "utf8");
+    // Allow unauthenticated requests only in local/dev mock mode when no webhook secret is configured
+    if (!this.webhookSecret && !this.requireAuth) return true;
 
     // 1. Direct shared secret via x-keiki-secret or Bearer token
-    const headerSecret =
-      req.header("x-keiki-secret") ??
-      req.header("authorization")?.replace(/^Bearer\s+/i, "");
-    if (headerSecret) {
-      const candidate = Buffer.from(headerSecret, "utf8");
-      if (
-        candidate.length === secretBuf.length &&
-        crypto.timingSafeEqual(candidate, secretBuf)
-      ) {
-        return true;
+    if (this.webhookSecret) {
+      const secretBuf = Buffer.from(this.webhookSecret, "utf8");
+      const headerSecret =
+        req.header("x-keiki-secret") ??
+        req.header("authorization")?.replace(/^Bearer\s+/i, "");
+      if (headerSecret) {
+        const candidate = Buffer.from(headerSecret, "utf8");
+        if (
+          candidate.length === secretBuf.length &&
+          crypto.timingSafeEqual(candidate, secretBuf)
+        ) {
+          return true;
+        }
       }
     }
 
@@ -94,6 +97,7 @@ export class HttpKeikiService implements KeikiService {
     }
 
     // 3. HMAC-SHA256 signature via x-keiki-signature (timestamped `${ts}.${rawBody}` or rawBody)
+    if (!this.webhookSecret) return false;
     const signature = req.header("x-keiki-signature");
     const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
     if (signature && rawBody) {
