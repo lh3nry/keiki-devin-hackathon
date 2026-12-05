@@ -156,7 +156,9 @@ type RelayEnvelope = { internal?: boolean; agentId?: string; channel?: { isDirec
 
 /** Notice the group turn acts on; the agent sometimes wraps the text itself, so that wrapper is dropped. */
 function relayNoticeText(name: string, text: string): string {
-  const message = text.replace(/^.{0,40}?\basked me to (?:pass on|tell [^:,]{0,20})[:,]\s*/i, "");
+  const names = [name, name.split(" ")[0]].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const wrapper = new RegExp(`^(?:${names.join("|")}) asked me to (?:pass on|tell [^:,]{0,20})[:,]\\s*`, "i");
+  const message = text.replace(wrapper, "");
   return (
     `Relay from ${name}, sent privately from their 1:1 chat; ${name} is not speaking in this conversation. ` +
     `Post it to the group in one short third-person message crediting ${name}, and don't reply to ${name} or add anything: "${message}"`

@@ -457,6 +457,10 @@ describe("End-to-end HTTP flows", () => {
         "Post it to the group in one short third-person message crediting a member, and don't reply to a member or add anything: \"count me in\"",
       agentId: "agent_trip",
     });
+    // Someone else's attribution is part of the message and is kept
+    const maya = await relay({ phone: "+15558882222", agentId: "agent_trip" }, "Maya asked me to pass on: the venue moved");
+    assert.equal(maya.status, 200);
+    assert.ok(keiki.notices.at(-1)?.text.endsWith('"Maya asked me to pass on: the venue moved"'));
     const viaCtx = await fetch(`${baseUrl}/tools/relay_to_group`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
