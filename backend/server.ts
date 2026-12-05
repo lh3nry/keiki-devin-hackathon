@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { initialLedger, MockLedger, type LedgerState } from "./ledger.ts";
-import { tools, type ToolName } from "./tools.ts";
+import { localScenarioTools, tools, type ToolName } from "./tools.ts";
 
 const envelope = z.object({
   input: z.record(z.string(), z.unknown()),
@@ -94,13 +94,12 @@ export function createToolServer(path: string, auth: ToolAuth, allowedTools: rea
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  const { agents } = await import("../agent/hosted.ts");
   const scenario = process.env.GROUP_PAYMENTS_SCENARIO;
-  const agent = Object.entries(agents).find(([key]) => key === scenario)?.[1];
-  if (!agent) throw new Error("Set GROUP_PAYMENTS_SCENARIO to fund, trip or santa.");
+  const allowedTools = Object.entries(localScenarioTools).find(([key]) => key === scenario)?.[1];
+  if (!allowedTools) throw new Error("Set GROUP_PAYMENTS_SCENARIO to fund, trip or santa.");
   const path = process.env.GROUP_PAYMENTS_DB;
   if (!path) throw new Error("Set GROUP_PAYMENTS_DB to a persistent SQLite file.");
   const signingSecret = process.env.KEIKI_SIGNING_SECRET;
   const auth = signingSecret ? { signingSecret } : { apiKey: process.env.KEIKI_API_KEY ?? "" };
-  createToolServer(path, auth, agent.tools).listen(Number(process.env.PORT ?? 8787), "0.0.0.0");
+  createToolServer(path, auth, allowedTools).listen(Number(process.env.PORT ?? 8787), "0.0.0.0");
 }

@@ -251,8 +251,10 @@ docs/        flows, ABI/events, demo script
 
 ## Group Payments mock prototype
 
-This prototype uses the hosted loop and backend webhook layout above, with three
-separate Keiki agent configurations in `agent/hosted.ts`. It does not use real
+This prototype uses the Keiki-hosted loop with three separate agent
+configurations in `agent/hosted.ts`. The hosted tool contracts target the Express
+backend from PR #6 in mock Stripe and chain mode. The Ishwak's Organization
+agents use Keiki-authored tools to call those routes. The mock does not use real
 payment rails, contacts, orders, or an AI Gateway key.
 
 These links point to the copies in Ishwak's Organization. Henry's Organization
@@ -260,9 +262,9 @@ retains its existing agents.
 
 | Keiki agent | Mock tools |
 | --- | --- |
-| [Group Fund](https://onkeiki.com/agents/58766042-29ce-4c59-90fd-110eca697036) | `get_group`, `record_contribution`, `get_balances`, `request_payment`, `send_payout` |
+| [Group Fund](https://onkeiki.com/agents/58766042-29ce-4c59-90fd-110eca697036) | `get_group`, `get_balances`, `get_fund_state`, `create_contribution_link`, `request_payment`, `send_payout` |
 | [Group Trip](https://onkeiki.com/agents/21f70e06-a25a-4210-a3af-83d796007c56) | `get_group`, `split_expense`, `get_balances`, `request_payment` |
-| [Secret Santa](https://onkeiki.com/agents/1a3c42e3-0600-4d56-9ba4-6c0528b42538) | `get_group`, `draw_secret_santa`, `request_payment`, `purchase_gift` |
+| [Secret Santa](https://onkeiki.com/agents/1a3c42e3-0600-4d56-9ba4-6c0528b42538) | `get_group`, `draw_secret_santa`, `request_payment`, `purchase_gift`, `get_balances` |
 
 Each configuration enables group chats with mention-only replies. In the group
 thread the agent acts as concierge, and payment previews and confirmations happen
@@ -283,12 +285,13 @@ npm test
 npm run build
 ```
 
-For a hosted hookup, run one backend instance per agent with its own persistent
+For the original local SQLite prototype, run one backend instance per scenario with its own persistent
 SQLite file and scenario (`fund`, `trip` or `santa`). Copy `.env.example` to the
 ignored `.env`, configure that agent's signing secret (or the deployment's
 Keiki API key for legacy tool webhooks) and run
-`node --env-file=.env dist/backend/server.js`. Register only the tools returned
-by `hostedConfig` for that scenario, using a public HTTPS origin. The endpoints
+`node --env-file=.env dist/backend/server.js`. Its tool allowlists are in
+`backend/tools.ts`; this server does not implement the PR #6 hosted contracts.
+Its endpoints
 authenticate requests using Keiki's HMAC signature or the legacy
 `X-Orchid-Api-Key` header. Setting `KEIKI_SIGNING_SECRET` selects HMAC mode with
 no API-key fallback. The tools take confirmation text and message identity only
@@ -302,13 +305,13 @@ enabling live tools, verify that the deployed payload includes the conversation 
 Try each scenario in a separate test thread. When the agent previews a payment
 action, reply `CONFIRM` only after checking the amount and recipient.
 
-- **Group fund:** “Set up our demo fund for Alex, Jordan, and Sam. Record a $30
-  contribution from Alex.” Confirm, then ask for the balance and request a $10
-  payout to Jordan. Check that the balance stays $30 until that payout is confirmed.
+- **Group fund:** In a 1:1 as Alex, ask to contribute $30 to the demo fund. After
+  confirming the preview, check that the tool returns a mock checkout link and
+  does not claim the $30 was paid.
 - **Group trip:** “Alex, Jordan, and Sam are splitting an Airbnb that Alex
   paid $100 for. Split it equally and tell us who owes whom.” The shares add
   up to $100 and no payment action occurs.
 - **Secret Santa:** In a 1:1, ask to draw for Alex, Jordan, and Sam with a
   $25 limit and simulate collecting $25 from Alex. Confirm the collection, then
-  ask to preview a $20 mock gift for Sam in the same chat. A confirmed collection
-  funds the mock pool; an ordinary request does not. No pairing is published.
+  ask to preview a $20 mock gift for Sam in the same chat. A collection link does
+  not fund the mock pool until mock checkout settles. No pairing is published.

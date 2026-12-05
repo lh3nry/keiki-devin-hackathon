@@ -7,12 +7,13 @@ import { join } from "node:path";
 import test from "node:test";
 import { agents, hostedConfig } from "../agent/hosted.ts";
 import { createToolServer } from "../backend/server.ts";
+import { localScenarioTools } from "../backend/tools.ts";
 
 test("hosted agents enable mention-only group chats and attach just their scenario tools", () => {
   const subsets = {
-    fund: ["get_group", "record_contribution", "get_balances", "request_payment", "send_payout"],
+    fund: ["get_group", "get_balances", "get_fund_state", "create_contribution_link", "request_payment", "send_payout"],
     trip: ["get_group", "split_expense", "get_balances", "request_payment"],
-    santa: ["get_group", "draw_secret_santa", "request_payment", "purchase_gift"],
+    santa: ["get_group", "draw_secret_santa", "request_payment", "purchase_gift", "get_balances"],
   };
   for (const [scenario, names] of Object.entries(subsets)) {
     const config = hostedConfig(scenario, "https://tools.example.com");
@@ -29,14 +30,48 @@ test("hosted agents enable mention-only group chats and attach just their scenar
   }
 });
 
-test("the hosted fund and trip scenario prompts name all of their assigned tools", () => {
-  for (const scenario of ["fund", "trip"]) {
+test("the hosted scenario prompts name their assigned tools, not other scenarios' tools", () => {
+  const knownTools = new Set([...Object.values(agents).flatMap(({ tools }) => tools), "record_contribution"]);
+  for (const scenario of Object.keys(agents)) {
     const { name, tools } = agents[scenario];
     const { systemPrompt } = hostedConfig(scenario, "https://tools.example.com");
     const scenarioPrompt = systemPrompt.split(`# ${name}\n`)[1];
-    for (const tool of tools) {
-      assert.match(scenarioPrompt, new RegExp(`\\b${tool}\\b`));
+    for (const tool of knownTools) {
+      assert.equal(new RegExp(`\\b${tool}\\b`).test(scenarioPrompt), tools.includes(tool), `${scenario}: ${tool}`);
     }
+  }
+});
+
+test("hosted tools expose the PR #6 argument names and optional confirmation flags", () => {
+  const contracts = {
+    create_contribution_link: [["amount_cents"], []],
+    request_payment: [["person", "amountCents"], ["pool", "collect", "confirmed"]],
+    send_payout: [["person", "amount_cents"], ["confirmed"]],
+    split_expense: [["description", "paidBy", "amountCents", "participants"], []],
+    draw_secret_santa: [["budgetCents"], []],
+    purchase_gift: [["person", "item", "amountCents"], ["confirmed"]],
+  };
+  for (const scenario of Object.keys(agents)) {
+    for (const { name, inputSchema } of hostedConfig(scenario, "https://tools.example.com").tools) {
+      if (!(name in contracts)) continue;
+      const [required, optional] = contracts[name];
+      assert.deepEqual(Object.keys(inputSchema.properties).sort(), [...required, ...optional].sort(), name);
+      assert.deepEqual([...inputSchema.required].sort(), [...required].sort(), name);
+    }
+  }
+});
+
+test("checkout link creation waits for a private preview and does not record a payment", () => {
+  const { systemPrompt } = hostedConfig("fund", "https://tools.example.com");
+  assert.match(systemPrompt, /private 1:1, preview the exact USD\s+amount, the member as payer and the fund as recipient in text, then wait for\s+CONFIRM in a later message in that chat\. Only then call create_contribution_link\s+with the previewed amount_cents/);
+  assert.match(systemPrompt, /no confirmed argument; do not call\s+it for a preview\. It returns a mock checkout link, not a recorded payment/);
+});
+
+test("hosted payment tools require private preview and identical arguments after confirmation", () => {
+  for (const scenario of Object.keys(agents)) {
+    const { systemPrompt } = hostedConfig(scenario, "https://tools.example.com");
+    assert.match(systemPrompt, /call with confirmed: false and wait for a successful preview\. Show the\s+exact USD amount, payer, recipient/);
+    assert.match(systemPrompt, /later message in the same\s+private chat can authorize re-calling the same tool with the same arguments except\s+for confirmed: true\. Do not preview again on the confirmation turn/);
   }
 });
 
@@ -112,7 +147,7 @@ test("signed webhook payment needs verified private context and survives a backe
     await rm(dir, { recursive: true });
   });
   async function start() {
-    server = createToolServer(join(dir, "fund.sqlite"), { signingSecret: secret }, agents.fund.tools);
+    server = createToolServer(join(dir, "fund.sqlite"), { signingSecret: secret }, localScenarioTools.fund);
     await once(server.listen(0, "127.0.0.1"), "listening");
   }
   const payment = { person: "Alex", amountCents: 3000, pool: "fund" };
@@ -152,7 +187,7 @@ test("signed webhook payment needs verified private context and survives a backe
 });
 
 test("legacy Keiki webhook mode requires the deployment API key", async (t) => {
-  const server = createToolServer(":memory:", { apiKey: "test-key" }, agents.fund.tools);
+  const server = createToolServer(":memory:", { apiKey: "test-key" }, localScenarioTools.fund);
   await once(server.listen(0, "127.0.0.1"), "listening");
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const url = `http://127.0.0.1:${server.address().port}/tools/get_group`;
