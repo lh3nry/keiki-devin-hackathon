@@ -1,0 +1,48 @@
+{
+  "chainId": 11155111,
+  "deployer": "0x7fae0737292cd3b7dc9067aa30a67c42c205015c",
+  "yearnVaultFactory": "0x310aC28ACF5E514abDbFF9Ab25e21f1bfe22bcAC",
+  "curveStableSwapNGFactory": "0xfb37b8D939FFa77114005e61CFc2e543d6F49A81",
+  "tokens": {
+    "USDC": {
+      "address": "0xbe1428391c2d21ed978ff0b01e94ded7183656c0",
+      "decimals": 6,
+      "aprBps": 450,
+      "vault": "0x2e2c7878f9391c2c59933C1706817e42e1da5928",
+      "vaultConfigured": true
+    },
+    "USDT": {
+      "address": "0x840eb0afe27003cd83dda390f5c4cadfa45b1628",
+      "decimals": 6,
+      "aprBps": 600,
+      "vault": "0xBF8E82Ee46BCEe6f0a18AB3325346Cf1552704c4",
+      "vaultConfigured": true
+    },
+    "USDS": {
+      "address": "0x7854b6eff86b142f88162af48470629aec76dcff",
+      "decimals": 18,
+      "aprBps": 800,
+      "vault": "0x24e8EE39e863CEffE7CAcF1D9C4817319030A973",
+      "vaultConfigured": true
+    }
+  },
+  "yieldDistributor": "0xbe8554bf16bf4f7aa727940a80f883e5f82427b3",
+  "curvePool": {
+    "address": "0xFFfe1a754eC5eDC2be7b597eb0a3C645772caDEb",
+    "coins": [
+      "USDC",
+      "USDT",
+      "USDS"
+    ],
+    "seeded": true
+  },
+  "fundVault": {
+    "address": "0xc272792695cfdb8fc12e7935c1c2483506020fe9",
+    "weightsBps": [
+      3334,
+      3333,
+      3333
+    ]
+  },
+  "demoDeposits": true
+}
