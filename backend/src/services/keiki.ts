@@ -2,9 +2,16 @@ import crypto from "node:crypto";
 import type { Request } from "express";
 import type { AppConfig } from "./config.js";
 
+/** `outcome` is Keiki's per-conversation result: ran, queued or unavailable. */
+export interface NoticeResult {
+  delivered: boolean;
+  status?: number;
+  outcome?: string;
+}
+
 export interface KeikiService {
   readonly isConfigured: boolean;
-  notifyAgent(conversationId: string, text: string): Promise<{ delivered: boolean; status?: number }>;
+  notifyAgent(conversationId: string, text: string): Promise<NoticeResult>;
   verifyToolRequest(req: Request): boolean;
 }
 
@@ -28,7 +35,7 @@ export class HttpKeikiService implements KeikiService {
   async notifyAgent(
     conversationId: string,
     text: string,
-  ): Promise<{ delivered: boolean; status?: number }> {
+  ): Promise<NoticeResult> {
     if (!this.apiKey || !this.agentId) {
       return { delivered: false };
     }
@@ -51,7 +58,8 @@ export class HttpKeikiService implements KeikiService {
       throw new Error(`Keiki notice failed (${res.status}): ${body}`);
     }
 
-    return { delivered: true, status: res.status };
+    const body = (await res.json().catch(() => null)) as { results?: Array<{ outcome?: string }> } | null;
+    return { delivered: true, status: res.status, outcome: body?.results?.[0]?.outcome };
   }
 
   verifyToolRequest(req: Request): boolean {
