@@ -27,7 +27,7 @@ The work splits into three areas:
 | Custom tools? | Webhook tools (`executionType: "webhook"`, `webhookUrl`) or SDK `defineTool` (`@onkeiki/agents`). Tools can be gated with `policy: { approval: "ask" }` ([actions](https://onkeiki.com/docs/actions.md)). | All fund operations are backend webhook tools. Onchain execution is a governed action. |
 | Group chats, private links, polls? | `features.groupChats` works on Telegram and iMessage. `send_direct_message` sends something only the person being answered can read. `ask_question` sends native polls on iMessage (numbered text elsewhere), and group votes keep each member's identity ([cloud-agents#group-chats](https://onkeiki.com/docs/cloud-agents.md), [channels](https://onkeiki.com/docs/channels.md)). | Payment links go out by DM, and votes are taken in the group. |
 | Scheduled observation? | Agents have scheduled **loops** (`agents.get_loops`, runs, pause/resume) and SDK cron alerts. | A yield check runs every N hours. |
-| Yearn V3 on Sepolia? | Checked with `eth_getCode`. **v3.1.0** `VaultFactory` `0x310aC28ACF5E514abDbFF9Ab25e21f1bfe22bcAC` and `TokenizedStrategy` `0x310f5Db015E9d6E542fd41bd4542640790791e76` are deployed. v3.1.1 is **not**. The address provider `0x775F09d6…653c`, Role Manager Factory `0xca12459a…e5Ce` and APR Oracle `0x1981AD9F…aF92` are also present. | Use the v3.1.0 factory. Develop locally with `anvil --fork-url $SEPOLIA_RPC_URL`. |
+| Yearn V3 on Sepolia? | Checked with `eth_getCode`. **v3.1.0** `VaultFactory` `0x310aC28ACF5E514abDbFF9Ab25e21f1bfe22bcAC` and `TokenizedStrategy` `0x310f5Db015E9d6E542fd41bd4542640790791e76` are deployed. v3.1.1 is **not**. The address provider `0x775F09d6…653c`, Role Manager Factory `0xca12459a…e5Ce` and APR Oracle `0x1981AD9F…aF92` are also present. | Use the v3.1.0 factory. Develop locally against a Sepolia fork (`npx hardhat node --fork $SEPOLIA_RPC_URL`). |
 
 ---
 
@@ -177,20 +177,20 @@ Keiki built-ins used: `send_direct_message`, `ask_question`.
 
 ## 6. DeFi
 
-Foundry project in `contracts/`.
+Hardhat 3 project in `contracts/` (viem toolbox, OpenZeppelin, `node:test`).
 
 ### 6.1 Contracts
 
 | Contract | Purpose |
 | --- | --- |
 | `MockUSDC` | ERC20, 6 decimals. `mint` is restricted to the relayer/minter. It represents fiat 1:1. |
-| `MockStrategy` | Yearn **TokenizedStrategy** (`BaseStrategy` from `yearn/tokenized-strategy-foundry-mix`). Owner sets `aprBps`. `_harvestAndReport()` mints simulated profit (`assets × apr × dt / year`), so `report()` shows real yield. Three instances: A, B, C. |
+| `MockStrategy` | Yearn **TokenizedStrategy** (`BaseStrategy`). Owner sets `aprBps`. `_harvestAndReport()` mints simulated profit (`assets × apr × dt / year`), so `report()` shows real yield. Three instances: A, B, C. |
 | Allocator vault | Deployed with the Yearn v3.1.0 `VaultFactory.deploy_new_vault(asset, name, symbol, role_manager, profit_max_unlock_time)`. Then `add_strategy` and `update_max_debt_for_strategy` for each strategy. |
 | `GroupFund` | One per group. `depositFor(member, amount)` credits the member's weight and deposits into the vault. It also holds the strategy allowlist, `propose(targets[], deadline)` with a `maxShiftBps` guard, `castVoteFor(member, id, support)` (relayer only), `thresholdBps = 5100`, and `execute(id)`, which calls `vault.update_debt` per strategy. GroupFund holds the vault's debt-manager role. Events: `Deposited`, `Proposed`, `Voted`, `Executed`. |
 | (optional) Yearn `DebtAllocator` | Can replace the custom `execute()` with Yearn's target-ratio logic. |
 
 ### 6.2 Deployment
-- **Local:** `anvil --fork-url $SEPOLIA_RPC_URL` reuses the Yearn v3.1.0 factory, and the deploy script sets everything up in one go.
+- **Local:** `npx hardhat node --fork $SEPOLIA_RPC_URL` reuses the Yearn v3.1.0 factory, and the deploy script sets everything up in one go.
 - **Sepolia:** for the demo, with contracts verified on Etherscan. `DEPLOYER_PRIVATE_KEY` goes in a gitignored `.env` (or a CI secret). **Never paste it in chat or commit it.**
 - Output a `deployments/<chain>.json` of addresses for the backend.
 
@@ -210,7 +210,7 @@ Foundry project in `contracts/`.
 
 | Phase | Backend | Agentic | DeFi | Done when |
 | --- | --- | --- | --- | --- |
-| 0. Setup (½ day) | Service skeleton, `.env.example`, tunnel, Stripe test account | Keiki agent created in sandbox, prompt v0 | Foundry repo, Anvil fork, interface doc | `talk_to_agent` answers; `forge test` runs |
+| 0. Setup (½ day) | Service skeleton, `.env.example`, tunnel, Stripe test account | Keiki agent created in sandbox, prompt v0 | Hardhat project, Sepolia fork, interface doc | `talk_to_agent` answers; `npx hardhat test` runs |
 | 1. Money in (1–2 days) | Checkout, webhook, ledger, notice, `allocate_pending_payments` | `create_contribution_link` → DM link → recap | `MockUSDC`, `GroupFund.depositFor`, vault + 3 strategies | "invest $20" → link → paid → 20 mUSDC in the vault, weight updated |
 | 2. Observe + propose (1–2 days) | `get_vault_state`, `propose_reallocation`, cron notice | Loop, proposal judgement, poll | APY knobs, `report()` profit, `propose` | Raising A's APY makes the agent propose in chat |
 | 3. Vote + execute (1–2 days) | `record_vote`, `execute_reallocation`, indexer → notice | Vote handling, governed execute, outcome recap | Weighted votes, threshold, `execute` → `update_debt` | 3 of 5 vote yes → debt moves onchain |
@@ -225,7 +225,7 @@ Suggested owners: **agentic person** → Agentic + Backend tool routes and notic
 ```
 backend/     Stripe, webhook, ledger, tool routes, notices, relayer, indexer
 agent/       Keiki agent config (prompt, tools, loop), eval scripts
-contracts/   Foundry: MockUSDC, MockStrategy, GroupFund, deploy scripts, tests
+contracts/   Hardhat: MockUSDC, MockStrategy, GroupFund, deploy scripts, tests
 docs/        flows, ABI/events, demo script
 ```
 
