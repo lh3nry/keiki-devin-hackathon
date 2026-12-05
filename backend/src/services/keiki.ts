@@ -2,9 +2,19 @@ import crypto from "node:crypto";
 import type { Request } from "express";
 import type { AppConfig } from "./config.js";
 
+export type NoticeOutcome = "ran" | "queued" | "unavailable";
+
+export interface NoticeResult {
+  delivered: boolean;
+  status?: number;
+  /** Per-conversation outcome reported by Keiki when the notice names one conversation. */
+  outcome?: NoticeOutcome;
+  error?: string;
+}
+
 export interface KeikiService {
   readonly isConfigured: boolean;
-  notifyAgent(conversationId: string, text: string): Promise<{ delivered: boolean; status?: number }>;
+  notifyAgent(conversationId: string, text: string): Promise<NoticeResult>;
   verifyToolRequest(req: Request): boolean;
 }
 
@@ -25,10 +35,7 @@ export class HttpKeikiService implements KeikiService {
     return Boolean(this.apiKey && this.agentId);
   }
 
-  async notifyAgent(
-    conversationId: string,
-    text: string,
-  ): Promise<{ delivered: boolean; status?: number }> {
+  async notifyAgent(conversationId: string, text: string): Promise<NoticeResult> {
     if (!this.apiKey || !this.agentId) {
       return { delivered: false };
     }
@@ -51,7 +58,11 @@ export class HttpKeikiService implements KeikiService {
       throw new Error(`Keiki notice failed (${res.status}): ${body}`);
     }
 
-    return { delivered: true, status: res.status };
+    const body = (await res.json().catch(() => ({}))) as {
+      results?: Array<{ outcome?: NoticeOutcome; error?: string }>;
+    };
+    const result = body.results?.[0];
+    return { delivered: true, status: res.status, outcome: result?.outcome, error: result?.error };
   }
 
   verifyToolRequest(req: Request): boolean {

@@ -142,9 +142,24 @@ const setMockApySchema = z
     message: "Provide strategy, symbol, or vault.",
   });
 
+const relayToGroupSchema = z.object({
+  text: z
+    .string()
+    .trim()
+    .min(1, "Nothing to relay: the text is empty.")
+    .max(500, "Relay text must be 500 characters or fewer; shorten it."),
+});
+
+const RELAY_RATE_LIMIT_MS = 60_000;
+
+function isGroupConversation(conversationId: string): boolean {
+  return conversationId.startsWith("imsg:chat:");
+}
+
 export function createToolsRouter(deps: ToolsRouterDeps): Router {
   const router = Router();
   const { config, db, chain, stripe, keiki } = deps;
+  const lastRelayAt = new Map<string, number>();
 
   // Verify Keiki webhook secret/signature on all /tools/* routes
   router.use((req, res, next) => {
@@ -720,6 +735,60 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         simulated_apr_percent: result.aprBps / 100,
         tx_hash: result.txHash,
         explorer_url: `${config.explorerTxBaseUrl}${result.txHash}`,
+      });
+    }),
+  );
+
+  // 11. relay_to_group: pass a member's message from their 1:1 chat to their group (README §3.3)
+  router.post(
+    "/relay_to_group",
+    asyncHandler(async (req, res) => {
+      const ctx = extractToolContext(req, false);
+      const body = (req.body ?? {}) as { context?: { internal?: boolean } };
+      if (body.context?.internal === true || req.header("x-orchid-internal") === "true") {
+        throw new HttpError(403, "Relays are not sent from steered or test turns.");
+      }
+      if (isGroupConversation(ctx.conversationId)) {
+        throw new HttpError(400, "relay_to_group only works from a 1:1 chat.");
+      }
+      const parsed = relayToGroupSchema.safeParse(ctx.args);
+      if (!parsed.success) {
+        throw new HttpError(400, parsed.error.issues[0]?.message ?? "Invalid relay text.");
+      }
+
+      const senderId = ctx.senderId || ctx.conversationId;
+      const groupMemberships = (await db.listMembers())
+        .filter((m) => m.keikiSenderId === senderId && m.conversationId !== ctx.conversationId)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      const member = groupMemberships[0];
+      if (!member) {
+        throw new HttpError(403, "This sender is not a member of any fund group, so nothing was relayed.");
+      }
+
+      const last = lastRelayAt.get(senderId);
+      if (last !== undefined && Date.now() - last < RELAY_RATE_LIMIT_MS) {
+        throw new HttpError(429, "Only one relay per minute. Try again shortly.");
+      }
+      if (!keiki.isConfigured) {
+        throw new HttpError(503, "Keiki notices are not configured on the backend.");
+      }
+
+      lastRelayAt.set(senderId, Date.now());
+      const name = member.displayName ?? ctx.displayName ?? "a member";
+      let result: { outcome?: string; error?: string };
+      try {
+        result = await keiki.notifyAgent(
+          member.conversationId,
+          `Relay from ${name}, sent from their 1:1 chat: ${parsed.data.text}`,
+        );
+      } catch (err) {
+        result = { outcome: "unavailable", error: (err as Error).message };
+      }
+
+      res.json({
+        outcome: result.outcome ?? "unavailable",
+        group_conversation_id: member.conversationId,
+        ...(result.error ? { error: result.error } : {}),
       });
     }),
   );

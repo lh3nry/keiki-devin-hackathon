@@ -373,4 +373,35 @@ describe("End-to-end HTTP flows", () => {
     assert.equal(adminApy.status, 200);
     assert.equal(adminApy.json.apr_bps, 950);
   });
+
+  it("relays a member's 1:1 message to their group and enforces relay limits", async () => {
+    await db.upsertMember({ keikiSenderId: "+15550001111", conversationId: "imsg:chat:group1", displayName: "Henry" });
+    const relay = (context: Record<string, unknown>, text: string) =>
+      fetch(`${baseUrl}/tools/relay_to_group`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: { text }, context }),
+      });
+    const direct = { phone: "+15550001111" };
+
+    const before = keiki.notices.length;
+    const ok = await relay(direct, "I'm adding $50 next week");
+    assert.equal(ok.status, 200);
+    const okBody = (await ok.json()) as { outcome: string; group_conversation_id: string };
+    assert.equal(okBody.group_conversation_id, "imsg:chat:group1");
+    assert.deepEqual(keiki.notices.slice(before), [
+      {
+        conversationId: "imsg:chat:group1",
+        text: "Relay from Henry, sent from their 1:1 chat: I'm adding $50 next week",
+      },
+    ]);
+
+    assert.equal((await relay(direct, "again")).status, 429);
+    assert.equal((await relay({ phone: "+15559999999" }, "hi")).status, 403);
+    assert.equal((await relay({ phone: "imsg:chat:group1", userId: "+15550001111" }, "hi")).status, 400);
+    assert.equal((await relay({ ...direct, internal: true }, "hi")).status, 403);
+    assert.equal((await relay(direct, "   ")).status, 400);
+    assert.equal((await relay(direct, "x".repeat(501))).status, 400);
+    assert.equal(keiki.notices.length, before + 1);
+  });
 });
