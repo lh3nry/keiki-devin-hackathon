@@ -1034,12 +1034,24 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         return;
       }
 
-      const senderKey = ctx.senderId || `member:${person.toLowerCase()}`;
-      const member = await db.upsertMember({
-        keikiSenderId: senderKey,
-        conversationId: ctx.conversationId,
-        displayName: ctx.displayName ?? person,
-      });
+      const personLower = person.trim().toLowerCase();
+      const existingMembers = await db.listMembers(ctx.conversationId);
+      const matchedMember = existingMembers.find(
+        (m) =>
+          m.displayName?.trim().toLowerCase() === personLower ||
+          m.keikiSenderId.trim().toLowerCase() === personLower,
+      );
+      const isSelfRequest =
+        Boolean(ctx.senderId) &&
+        (ctx.displayName?.trim().toLowerCase() === personLower ||
+          ctx.senderId?.trim().toLowerCase() === personLower);
+      const member =
+        matchedMember ??
+        (await db.upsertMember({
+          keikiSenderId: isSelfRequest && ctx.senderId ? ctx.senderId : `member:${personLower}`,
+          conversationId: ctx.conversationId,
+          displayName: person,
+        }));
 
       const titleByPool: Record<ScenarioPool, string> = {
         fund: "Group Fund Contribution (Testnet)",
