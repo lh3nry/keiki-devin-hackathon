@@ -62,6 +62,9 @@ class FakeKeikiService implements KeikiService {
     return { delivered: true, status: 200 };
   }
 
+  async sendMessage() {}
+
+
   verifyToolRequest(): boolean {
     return true;
   }
@@ -297,7 +300,7 @@ describe("End-to-end HTTP flows", () => {
       }),
     });
     assert.equal(whBob.status, 200);
-    assert.equal(keiki.notices.length, 2);
+    assert.equal(keiki.notices.length, 0); // senders are not phone numbers, so no private notice
 
     // 4. List pending payments
     const pending = await postJson("/tools/list_pending_payments", {

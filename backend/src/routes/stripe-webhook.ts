@@ -1,15 +1,28 @@
 import { Router, type Request, type Response } from "express";
 import type Stripe from "stripe";
 import type { Database } from "../db/index.js";
-import { applyRefundToMember, formatUsdFromCents } from "../services/accounting.js";
-import type { KeikiService } from "../services/keiki.js";
+import {
+  applyRefundToMember,
+  formatUsdFromCents,
+  formatUsdFromMicroUsdc,
+  memberTotalMicroUsdc,
+  memberWeightBps,
+} from "../services/accounting.js";
+import { allocatePendingPayments, type AllocationOutcome } from "../services/allocation.js";
+import type { ChainClient } from "../services/chain.js";
+import type { AppConfig } from "../services/config.js";
+import { isPhoneNumber, type KeikiService } from "../services/keiki.js";
 import type { StripeService } from "../services/stripe.js";
 
 export interface StripeWebhookDeps {
   db: Database;
   stripe: StripeService;
   keiki: KeikiService;
+  chain: ChainClient;
+  config: AppConfig;
 }
+
+type FollowUp = () => Promise<void>;
 
 export function createStripeWebhookRouter(deps: StripeWebhookDeps): Router {
   const router = Router();
@@ -41,11 +54,15 @@ export function createStripeWebhookRouter(deps: StripeWebhookDeps): Router {
         res.status(200).json({ received: true, duplicate: true });
         return;
       }
-      await handleStripeEvent(event, deps);
+      const followUp = await handleStripeEvent(event, deps);
       await deps.db.markStripeEventProcessed(event.id, event.type);
       res.status(200).json({ received: true, event_id: event.id, type: event.type });
+      // Runs after Stripe has its 200: the Sepolia deposit takes longer than Stripe's webhook timeout.
+      if (followUp) {
+        followUp().catch((err) => console.error("[stripe] follow-up failed:", (err as Error).message));
+      }
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      if (!res.headersSent) res.status(500).json({ error: (err as Error).message });
     }
   });
 
@@ -60,7 +77,7 @@ async function safeNotify(keiki: KeikiService, conversationId: string, text: str
   }
 }
 
-async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): Promise<void> {
+async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): Promise<FollowUp | void> {
   const { db, keiki } = deps;
 
   switch (event.type) {
@@ -111,14 +128,7 @@ async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): 
         status: "settled",
       });
 
-      const member = await db.getMemberById(memberId);
-      const label = member?.displayName ?? member?.keikiSenderId ?? memberId;
-      await safeNotify(
-        keiki,
-        conversationId,
-        `Payment ${session.id} ${formatUsdFromCents(amountCents)} from ${label} settled.`,
-      );
-      return;
+      return () => onPaymentSettled(deps, memberId, conversationId, amountCents);
     }
 
     case "checkout.session.expired": {
@@ -239,5 +249,62 @@ async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): 
 
     default:
       return;
+  }
+}
+
+/** Invests a settled payment, then tells the payer privately and posts a recap in the group. */
+async function onPaymentSettled(
+  deps: StripeWebhookDeps,
+  memberId: string,
+  conversationId: string,
+  amountCents: number,
+): Promise<void> {
+  const { db, chain, keiki, config } = deps;
+  const amount = formatUsdFromCents(amountCents);
+
+  let out: AllocationOutcome | null = null;
+  let failed = false;
+  if (config.autoAllocate) {
+    try {
+      out = await allocatePendingPayments(db, chain, conversationId);
+    } catch (err) {
+      failed = true;
+      console.error("[stripe] auto-allocation failed:", (err as Error).message);
+    }
+  }
+
+  const member = (out?.members.find((m) => m.id === memberId)) ?? (await db.getMemberById(memberId));
+  const phone = member && isPhoneNumber(member.keikiSenderId) ? member.keikiSenderId : undefined;
+  const txUrl = out ? `${config.explorerTxBaseUrl}${out.chain.txHash}` : undefined;
+
+  if (phone) {
+    let text: string;
+    if (out && member) {
+      const share = (memberWeightBps(member, out.members) / 100).toFixed(1);
+      text = `Payment received: ${amount} from this member was invested in the fund (Stripe test mode, mock USDC on Sepolia). Their balance is now ${formatUsdFromMicroUsdc(memberTotalMicroUsdc(member))}, ${share}% of the pool. Tx: ${txUrl}. Tell them in this chat.`;
+    } else if (failed) {
+      text = `Payment received: ${amount} from this member arrived, but investing it failed and will be retried. Tell them in this chat that their payment arrived safely.`;
+    } else {
+      text = `Payment received: ${amount} from this member arrived and is waiting to be invested. Tell them in this chat.`;
+    }
+    await safeNotify(keiki, phone, text);
+  }
+
+  if (out && config.keikiGroupConversationId) {
+    const name = member?.displayName ?? (phone ? `…${phone.slice(-4)}` : "A member");
+    const contributors = out.members.filter((m) => memberTotalMicroUsdc(m) > 0n).length;
+    let split = "";
+    try {
+      const state = await chain.getVaultState();
+      split = ", invested " + state.strategies.map((s) => `${s.symbol} ${(s.weightBps / 100).toFixed(1)}%`).join(" / ");
+    } catch (err) {
+      console.warn("[stripe] could not read weights for recap:", (err as Error).message);
+    }
+    const text = `${name} added ${amount} to the fund. Pool is now ${formatUsdFromMicroUsdc(out.poolTotalMicroUsdc)} across ${contributors} member${contributors === 1 ? "" : "s"}${split} (simulated APYs, test mode). Tx: ${txUrl}`;
+    try {
+      await keiki.sendMessage(config.keikiGroupConversationId, text, `alloc-${out.allocation.id}`);
+    } catch (err) {
+      console.warn("[keiki] group recap failed:", (err as Error).message);
+    }
   }
 }

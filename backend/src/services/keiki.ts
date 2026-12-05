@@ -2,6 +2,13 @@ import crypto from "node:crypto";
 import type { Request } from "express";
 import type { AppConfig } from "./config.js";
 
+const E164 = /^\+[1-9]\d{7,14}$/;
+
+/** True for an E.164 phone number, the form Keiki uses to address a member's 1:1 chat. */
+export function isPhoneNumber(value: string): boolean {
+  return E164.test(value);
+}
+
 /** `outcome` is Keiki's per-conversation result: ran, queued or unavailable. */
 export interface NoticeResult {
   delivered: boolean;
@@ -12,6 +19,8 @@ export interface NoticeResult {
 export interface KeikiService {
   readonly isConfigured: boolean;
   notifyAgent(conversationId: string, text: string): Promise<NoticeResult>;
+  /** Posts `text` verbatim into a Keiki conversation (needs messaging:write). */
+  sendMessage(conversationId: string, text: string, idempotencyKey?: string): Promise<void>;
   verifyToolRequest(req: Request): boolean;
 }
 
@@ -60,6 +69,23 @@ export class HttpKeikiService implements KeikiService {
 
     const body = (await res.json().catch(() => null)) as { results?: Array<{ outcome?: string }> } | null;
     return { delivered: true, status: res.status, outcome: body?.results?.[0]?.outcome };
+  }
+
+  async sendMessage(conversationId: string, text: string, idempotencyKey?: string): Promise<void> {
+    if (!this.apiKey) throw new Error("KEIKI_API_KEY is not configured.");
+    const res = await fetch(`${this.apiBaseUrl}/api/v1/developer/messaging/messages`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${this.apiKey}`,
+        ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+      },
+      body: JSON.stringify({ target: { conversationId }, text }),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      throw new Error(`Keiki message failed (${res.status}): ${body}`);
+    }
   }
 
   verifyToolRequest(req: Request): boolean {

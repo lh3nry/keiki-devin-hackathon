@@ -25,6 +25,9 @@ class RecordingKeikiService implements KeikiService {
     return { delivered: true, status: 200 };
   }
 
+  async sendMessage() {}
+
+
   verifyToolRequest(): boolean {
     return true;
   }
@@ -137,7 +140,7 @@ describe("LiveStripeService security & real webhook signature verification", () 
       const pending = await db.listPendingPayments("tg:sig");
       assert.equal(pending.length, 1);
       assert.equal(pending[0].amountCents, 2500);
-      assert.equal(keiki.notices.length, 1);
+      assert.equal(keiki.notices.length, 0); // no phone number on file, so no private notice
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await db.close();
