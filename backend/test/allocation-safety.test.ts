@@ -6,7 +6,7 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { createApp } from "../src/app.js";
 import { JsonFileDatabase } from "../src/db/index.js";
-import { chargeRebalanceCost, creditDeposit, memberTotalMicroUsdc } from "../src/services/accounting.js";
+import { applyExplicitHarvest, chargeRebalanceCost, creditDeposit, memberTotalMicroUsdc } from "../src/services/accounting.js";
 import { ChainTxError, MockChainClient, ViemChainClient, type ChainMutationResult } from "../src/services/chain.js";
 import type { AppConfig } from "../src/services/config.js";
 import type { KeikiService } from "../src/services/keiki.js";
@@ -258,6 +258,29 @@ describe("Swap cost accounting", () => {
       const members = await db.listMembers("c");
       const total = members.reduce((acc, m) => acc + memberTotalMicroUsdc(m), 0n);
       assert.equal(total, 39_984_000n);
+    } finally {
+      await db.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Explicit harvest after an outside harvest", () => {
+  it("books yield that YieldDistributor.setApr harvested before FundVault.harvest()", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "gf-outside-harvest-"));
+    const db = new JsonFileDatabase(path.join(tmpDir, "db.json"));
+    await db.init();
+    try {
+      const a = await db.upsertMember({ keikiSenderId: "a", conversationId: "c" });
+      await db.updateMember(a.id, { principalMicroUsdc: "100000000" });
+      await db.setLastOnchainNav("100000000");
+
+      // setApr harvested $2 into the vaults directly; FundVault.harvest() then finds nothing new
+      const res = await applyExplicitHarvest(db, 102_000_000n, 102_000_000n, "0xh", "c");
+
+      assert.equal(res.yieldMicroUsdc, 2_000_000n);
+      assert.equal((await db.getMemberById(a.id))!.accruedYieldMicroUsdc, "2000000");
+      assert.equal(await db.getLastOnchainNav(), "102000000");
     } finally {
       await db.close();
       await fs.rm(tmpDir, { recursive: true, force: true });
