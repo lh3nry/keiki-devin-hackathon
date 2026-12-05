@@ -1117,9 +1117,10 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         collect,
         title: titleByPool[pool],
         description: descByPool[pool],
+        attachCustomer: isSelfRequest,
       });
 
-      if (!member.stripeCustomerId && session.customerId) {
+      if (isSelfRequest && !member.stripeCustomerId && session.customerId) {
         await db.updateMember(member.id, { stripeCustomerId: session.customerId });
       }
 

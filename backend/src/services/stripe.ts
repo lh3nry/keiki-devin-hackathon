@@ -5,7 +5,7 @@ import type { AppConfig } from "./config.js";
 export interface CheckoutSessionResult {
   sessionId: string;
   url: string;
-  customerId: string;
+  customerId?: string;
 }
 
 export interface CreateCheckoutParams {
@@ -18,6 +18,7 @@ export interface CreateCheckoutParams {
   collect?: boolean;
   title?: string;
   description?: string;
+  attachCustomer?: boolean;
 }
 
 export interface StripeService {
@@ -77,7 +78,8 @@ export class LiveStripeService implements StripeService {
 
   async createContributionCheckout(params: CreateCheckoutParams): Promise<CheckoutSessionResult> {
     const stripe = this.requireStripe();
-    const customerId = await this.ensureCustomer(params.member);
+    const attachCustomer = params.attachCustomer !== false;
+    const customerId = attachCustomer ? await this.ensureCustomer(params.member) : undefined;
     const expiresAt = Math.floor(Date.now() / 1000) + 24 * 60 * 60;
 
     const metadata: Record<string, string> = {
@@ -93,7 +95,7 @@ export class LiveStripeService implements StripeService {
 
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
-      customer: customerId,
+      ...(customerId ? { customer: customerId } : {}),
       expires_at: expiresAt,
       success_url: this.successUrl,
       cancel_url: this.cancelUrl,
