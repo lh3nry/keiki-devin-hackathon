@@ -181,25 +181,27 @@ Hardhat 3 project in `contracts/` (viem toolbox, OpenZeppelin, `node:test`).
 
 ### 6.1 Contracts
 
+Testnet only. All yields are simulated.
+
 | Contract | Purpose |
 | --- | --- |
-| `MockUSDC` | ERC20, 6 decimals. `mint` is restricted to the relayer/minter. It represents fiat 1:1. |
-| `MockStrategy` | Yearn **TokenizedStrategy** (`BaseStrategy`). Owner sets `aprBps`. `_harvestAndReport()` mints simulated profit (`assets × apr × dt / year`), so `report()` shows real yield. Three instances: A, B, C. |
-| Allocator vault | Deployed with the Yearn v3.1.0 `VaultFactory.deploy_new_vault(asset, name, symbol, role_manager, profit_max_unlock_time)`. Then `add_strategy` and `update_max_debt_for_strategy` for each strategy. |
-| `GroupFund` | One per group. `depositFor(member, amount)` credits the member's weight and deposits into the vault. It also holds the strategy allowlist, `propose(targets[], deadline)` with a `maxShiftBps` guard, `castVoteFor(member, id, support)` (relayer only), `thresholdBps = 5100`, and `execute(id)`, which calls `vault.update_debt` per strategy. GroupFund holds the vault's debt-manager role. Events: `Deposited`, `Proposed`, `Voted`, `Executed`. |
-| (optional) Yearn `DebtAllocator` | Can replace the custom `execute()` with Yearn's target-ratio logic. |
+| `MockStablecoin` | ERC20 with `MINTER_ROLE`. Three instances: USDC (6 decimals), USDT (6), USDS (18). |
+| Yearn V3 vaults | One per token, deployed with the official v3.1.0 `VaultFactory`, `profit_max_unlock_time = 0`, no strategies (assets sit idle). |
+| `YieldDistributor` | Holds an `aprBps` per vault. `harvest()` mints `totalAssets × apr × dt / year` of the asset straight into each vault, then calls `vault.process_report(vault)` so Yearn books it as gain. `pendingYield(vault)` is the read-only accrual. `setApr` (owner) harvests at the old rate first. |
+| Curve StableSwap-NG pool | One USDC/USDT/USDS plain pool from the Curve NG factory, seeded with 1M of each coin. |
+| `FundVault` | The group's single aggregate position. Base asset USDC. `deposit(amount)` harvests, then splits by `weightsBps` and swaps through Curve into the three Yearn vaults. Also `setWeights`, `rebalance`, `withdraw(amount, to, minOut)`, `harvest()`, `totalValue()` (USDC units, stablecoins valued 1:1) and `positions()`. Operator role moves funds; admin manages config. Events carry `valueBefore`/`valueAfter`. |
+
+Per-member principal and interest live in the backend DB, not onchain.
+
+**Harvest-first rule:** call `FundVault.harvest()` (or let `deposit`/`withdraw`/`rebalance` do it) before any balance change and before answering "how much have I earned?". With unlock time 0, NAV only moves at a harvest, so `valueAfter - valueBefore` of the `Harvested` event is exactly the yield to split by member shares. Curve swap fees on `deposit` make NAV slightly lower than the USDC put in.
 
 ### 6.2 Deployment
-- **Local:** `npx hardhat node --fork $SEPOLIA_RPC_URL` reuses the Yearn v3.1.0 factory, and the deploy script sets everything up in one go.
-- **Sepolia:** for the demo, with contracts verified on Etherscan. `DEPLOYER_PRIVATE_KEY` goes in a gitignored `.env` (or a CI secret). **Never paste it in chat or commit it.**
-- Output a `deployments/<chain>.json` of addresses for the backend.
+- `npm run deploy:sepolia` (in `contracts/`) reads `PRIVATE_KEY` from the root `.env`. **Never paste it in chat or commit it.** It is resumable from `deployments/sepolia.json` and retries stale-nonce errors from public RPCs.
+- `npm run smoke:sepolia` harvests, swaps 100 USDC to USDS and prints the FundVault positions.
+- Addresses for the backend: `contracts/deployments/sepolia.json`.
 
 ### 6.3 Tests
-- 1:1 accounting: 5 × $100 deposits → 500 mUSDC in the vault, weights of 20% each.
-- Weight math with unequal deposits.
-- The 51% threshold edge case (exactly 5100 bps), plus deadline expiry.
-- The `maxShiftBps` guard and rejection of non-allowlisted strategies.
-- APY simulation across `report()` and the effect on share price.
+`npx hardhat test` runs locally (no fork) against the vendored Yearn v3.0.4 and Curve StableSwap-NG builds in `contracts/vyper/`. It covers token decimals and roles, per-token APR accrual through `process_report`, APR changes, Curve swaps across decimals, and FundVault deposit, harvest, rebalance, withdraw, slippage and role checks.
 
 ### 6.4 Interface to Backend
 - ABIs and an events doc in `contracts/README.md`, plus `deployments/*.json`. Agree on them at the end of phase 0.
