@@ -14,7 +14,7 @@ import {
   totalPoolMicroUsdc,
   validateTargetWeights,
 } from "../services/accounting.js";
-import type { ChainClient } from "../services/chain.js";
+import { ChainTxError, type ChainClient } from "../services/chain.js";
 import type { AppConfig } from "../services/config.js";
 import type { KeikiService } from "../services/keiki.js";
 import type { StripeService } from "../services/stripe.js";
@@ -267,7 +267,8 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
     "/allocate_pending_payments",
     asyncHandler(async (req, res) => {
       const ctx = extractToolContext(req, false);
-      const pending = await db.listPendingPayments(ctx.conversationId);
+      // Claiming moves the payments to "allocating", so a concurrent or retried call cannot deposit them again.
+      const pending = await db.claimPendingPayments(ctx.conversationId);
       if (pending.length === 0) {
         res.json({
           allocated: false,
@@ -284,7 +285,20 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         totalMintMicroUsdc += centsToMicroUsdc(payment.amountCents);
       }
 
-      const chainRes = await chain.mintAndDeposit(totalMintMicroUsdc);
+      const paymentIds = pending.map((p) => p.id);
+      let chainRes;
+      try {
+        chainRes = await chain.mintAndDeposit(totalMintMicroUsdc);
+      } catch (err) {
+        if (err instanceof ChainTxError && err.uncertain) {
+          throw new HttpError(
+            502,
+            `Deposit ${err.txHash} was sent but its outcome is unknown. Payments ${paymentIds.join(", ")} stay "allocating" until reconciled by hand.`,
+          );
+        }
+        await db.releaseClaimedPayments(paymentIds);
+        throw err;
+      }
       const valueBefore = BigInt(chainRes.valueBeforeMicroUsdc);
 
       // FundVault.deposit() harvests first: credit any pre-deposit yield delta since last NAV
@@ -318,10 +332,7 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         valueAfterMicroUsdc: chainRes.valueAfterMicroUsdc,
       });
 
-      await db.markPaymentsAllocated(
-        pending.map((p) => p.id),
-        allocation.id,
-      );
+      await db.markPaymentsAllocated(paymentIds, allocation.id);
 
       const updatedMembers = await db.listMembers(ctx.conversationId);
       const poolTotal = totalPoolMicroUsdc(updatedMembers);

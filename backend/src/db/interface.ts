@@ -52,6 +52,10 @@ export interface Database {
   getPaymentByPaymentIntentId(paymentIntentId: string): Promise<Payment | null>;
   listPendingPayments(conversationId?: string): Promise<Payment[]>;
   listPayments(conversationId?: string): Promise<Payment[]>;
+  /** Atomically moves every settled payment of the conversation to "allocating" and returns them. */
+  claimPendingPayments(conversationId?: string): Promise<Payment[]>;
+  /** Moves "allocating" payments back to "settled" after an allocation that provably did not deposit. */
+  releaseClaimedPayments(paymentIds: string[]): Promise<Payment[]>;
   markPaymentsAllocated(paymentIds: string[], allocationId: string): Promise<Payment[]>;
   updatePaymentStatus(id: string, status: PaymentStatus): Promise<Payment>;
 

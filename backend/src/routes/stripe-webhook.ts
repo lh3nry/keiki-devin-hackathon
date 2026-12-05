@@ -35,12 +35,12 @@ export function createStripeWebhookRouter(deps: StripeWebhookDeps): Router {
       return;
     }
 
-    if (await deps.db.hasProcessedStripeEvent(event.id)) {
-      res.status(200).json({ received: true, duplicate: true });
-      return;
-    }
-
+    // Express 4 does not catch async rejections, so every await must stay inside this try.
     try {
+      if (await deps.db.hasProcessedStripeEvent(event.id)) {
+        res.status(200).json({ received: true, duplicate: true });
+        return;
+      }
       await handleStripeEvent(event, deps);
       await deps.db.markStripeEventProcessed(event.id, event.type);
       res.status(200).json({ received: true, event_id: event.id, type: event.type });

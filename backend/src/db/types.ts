@@ -26,7 +26,7 @@ export interface PaymentRequest {
   updatedAt: string;
 }
 
-export type PaymentStatus = "settled" | "allocated" | "refunded" | "disputed";
+export type PaymentStatus = "settled" | "allocating" | "allocated" | "refunded" | "disputed";
 
 export interface Payment {
   id: string;

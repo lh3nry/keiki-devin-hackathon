@@ -318,6 +318,33 @@ export class JsonFileDatabase implements Database {
     return structuredClone(list);
   }
 
+  async claimPendingPayments(conversationId?: string): Promise<Payment[]> {
+    return this.enqueueWrite(() => this.transitionPayments(
+      (p) => p.status === "settled" && (conversationId === undefined || p.conversationId === conversationId),
+      "allocating",
+    ));
+  }
+
+  async releaseClaimedPayments(paymentIds: string[]): Promise<Payment[]> {
+    const idSet = new Set(paymentIds);
+    return this.enqueueWrite(() => this.transitionPayments(
+      (p) => idSet.has(p.id) && p.status === "allocating",
+      "settled",
+    ));
+  }
+
+  private transitionPayments(match: (p: Payment) => boolean, status: PaymentStatus): Payment[] {
+    const now = nowIso();
+    const updated: Payment[] = [];
+    for (const payment of this.data.payments) {
+      if (!match(payment)) continue;
+      payment.status = status;
+      payment.updatedAt = now;
+      updated.push(structuredClone(payment));
+    }
+    return updated;
+  }
+
   async markPaymentsAllocated(paymentIds: string[], allocationId: string): Promise<Payment[]> {
     return this.enqueueWrite(() => {
       const idSet = new Set(paymentIds);
