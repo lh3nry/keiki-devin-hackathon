@@ -106,9 +106,9 @@ function extractToolContext(req: Request, requireSender = true): ToolContext {
   };
 }
 
-function asyncHandler(fn: (req: Request, res: Response) => Promise<void>) {
+function asyncHandler(fn: (req: Request, res: Response) => Promise<void>, passThrough = false) {
   return (req: Request, res: Response, next: NextFunction) => {
-    fn(req, res).catch(next);
+    fn(req, res).then(() => passThrough && next(), next);
   };
 }
 
@@ -169,6 +169,26 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
     }
     next();
   });
+
+  // Record which group each sender is in, so relay_to_group can find it from their 1:1 chat
+  router.use(
+    asyncHandler(async (req) => {
+      const body = (req.body ?? {}) as { context?: { channel?: { isDirect?: boolean } } };
+      const ctx = extractToolContext(req, false);
+      const inGroup =
+        isGroupConversation(ctx.conversationId) || body.context?.channel?.isDirect === false;
+      if (inGroup && ctx.senderId) {
+        const existing = await db.getMemberByKeikiSenderId(ctx.senderId, ctx.conversationId);
+        if (!existing) {
+          await db.upsertMember({
+            keikiSenderId: ctx.senderId,
+            conversationId: ctx.conversationId,
+            displayName: ctx.displayName,
+          });
+        }
+      }
+    }, true),
+  );
 
   // 1. create_contribution_link
   router.post(
@@ -751,14 +771,6 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         throw new HttpError(403, "Relays are not sent from steered or test turns.");
       }
       if (isGroupConversation(ctx.conversationId) || body.context?.channel?.isDirect === false) {
-        // Remember the sender's group so later relays from their 1:1 chat can find it
-        if (ctx.senderId) {
-          await db.upsertMember({
-            keikiSenderId: ctx.senderId,
-            conversationId: ctx.conversationId,
-            displayName: ctx.displayName,
-          });
-        }
         throw new HttpError(400, "relay_to_group only works from a 1:1 chat.");
       }
       const parsed = relayToGroupSchema.safeParse(ctx.args);

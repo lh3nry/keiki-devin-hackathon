@@ -38,6 +38,7 @@ export interface AppConfig {
   keikiApiKey?: string;
   keikiAgentId?: string;
   keikiWebhookSecret?: string;
+  keikiEventsSecret?: string;
   adminSenderIds: Set<string>;
   /** Maps another identity of a sender (e.g. Apple ID email over SMS) to their group sender id. */
   senderAliases: Record<string, string>;
@@ -170,6 +171,7 @@ export function loadConfig(): AppConfig {
     keikiApiKey: process.env.KEIKI_API_KEY || undefined,
     keikiAgentId: process.env.KEIKI_AGENT_ID || undefined,
     keikiWebhookSecret: process.env.KEIKI_WEBHOOK_SECRET || undefined,
+    keikiEventsSecret: process.env.KEIKI_EVENTS_SECRET || undefined,
     adminSenderIds,
     senderAliases: JSON.parse(process.env.KEIKI_SENDER_ALIASES || "{}") as Record<string, string>,
     chainMode,

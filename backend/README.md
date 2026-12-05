@@ -65,6 +65,12 @@ Handled Stripe events:
 
 > Live Stripe keys (`sk_live_*`) are explicitly rejected on startup — test mode only.
 
+### Keiki Event Webhook
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/keiki/events` | Keiki event destination (`Keiki-Signature` verified via `KEIKI_EVENTS_SECRET`). On `keiki.conversation.participant_joined` it records the participant as a member of that group, so `relay_to_group` can find a member's group without them using a tool there first. Subscribe in the Keiki dashboard (Event webhooks → participants joined); it needs Group chats on the agent and an iMessage line that reports membership. |
+
 ### Keiki Tool Routes (`POST /tools/*`)
 
 All `/tools/*` endpoints verify `KEIKI_WEBHOOK_SECRET` (if set) via either `x-keiki-secret` / `Authorization: Bearer <secret>` or HMAC-SHA256 `x-keiki-signature`.
@@ -91,7 +97,7 @@ or flat fields (`sender_id`, `conversation_id`, `display_name`, plus tool argume
 | `POST /tools/record_vote` | `{ proposal_id, support }` | Records the authenticated sender's own weighted vote; auto-marks `passed` and notifies Keiki when `yes >= thresholdBps` |
 | `POST /tools/execute_reallocation` | `{ proposal_id }` | Executes a `passed` proposal onchain (`setWeights` + `rebalance`) and reconciles pre-rebalance yield |
 | `POST /tools/set_mock_apy` | `{ symbol \| strategy \| vault, apr_bps }` | Admin-only (`ADMIN_SENDER_IDS`) demo knob calling `YieldDistributor.setApr` |
-| `POST /tools/relay_to_group` | `{ text }` | From a 1:1 chat, sends a Keiki notice to the sender's group (found from their member record) so the agent passes the message on. Refuses group chats (but records the sender's membership of that group; `KEIKI_SENDER_ALIASES` maps a 1:1 identity such as an Apple ID email to the group sender id), steered turns, non-members, empty or >500-char text, and more than one relay per sender per minute. Returns the notice `outcome` (`ran` \| `queued` \| `unavailable`) |
+| `POST /tools/relay_to_group` | `{ text }` | From a 1:1 chat, sends a Keiki notice to the sender's group (found from their member record) so the agent passes the message on. Every `/tools/*` call from a group also records the sender as a member of that group. Refuses group chats ( `KEIKI_SENDER_ALIASES` maps a 1:1 identity such as an Apple ID email to the group sender id), steered turns, non-members, empty or >500-char text, and more than one relay per sender per minute. Returns the notice `outcome` (`ran` \| `queued` \| `unavailable`) |
 
 ### Example `curl` Flow (Mock Mode)
 

@@ -6,6 +6,8 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import type Stripe from "stripe";
 import { createApp } from "../src/app.js";
+import { verifyKeikiEventSignature } from "../src/routes/keiki-events.js";
+import crypto from "node:crypto";
 import { JsonFileDatabase, type Member } from "../src/db/index.js";
 import {
   centsToMicroUsdc,
@@ -375,6 +377,20 @@ describe("End-to-end HTTP flows", () => {
     assert.equal(adminApy.json.apr_bps, 950);
   });
 
+  it("records group membership from Keiki participant_joined events", async () => {
+    const post = (event: Record<string, unknown>) =>
+      fetch(`${baseUrl}/keiki/events`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(event),
+      });
+    const joined = { type: "keiki.conversation.participant_joined", conversationId: "imsg:chat:evgroup", participant: "+15553334444", isSelf: false };
+    assert.equal((await post(joined)).status, 200);
+    assert.ok(await db.getMemberByKeikiSenderId("+15553334444", "imsg:chat:evgroup"));
+    assert.equal((await post({ ...joined, participant: "+15550000000", isSelf: true })).status, 200);
+    assert.equal(await db.getMemberByKeikiSenderId("+15550000000", "imsg:chat:evgroup"), null);
+  });
+
   it("relays a member's 1:1 message to their group and enforces relay limits", async () => {
     await db.upsertMember({ keikiSenderId: "+15550001111", conversationId: "imsg:chat:group1", displayName: "Henry" });
     const relay = (context: Record<string, unknown>, text: string) =>
@@ -409,7 +425,24 @@ describe("End-to-end HTTP flows", () => {
     assert.equal((await db.getMemberByKeikiSenderId("+15552222222", "imsg:chat:group2"))?.conversationId, "imsg:chat:group2");
     assert.equal((await relay({ ...direct, internal: true }, "hi")).status, 403);
     assert.equal((await relay(direct, "   ")).status, 400);
+    await fetch(`${baseUrl}/tools/get_vault_state`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ input: {}, context: { phone: "imsg:chat:group3", channel: { userId: "+15556667777", isDirect: false } } }),
+    });
+    assert.ok(await db.getMemberByKeikiSenderId("+15556667777", "imsg:chat:group3"));
     assert.equal((await relay(direct, "x".repeat(501))).status, 400);
     assert.equal(keiki.notices.length, before + 1);
+  });
+});
+
+describe("Keiki event signatures", () => {
+  it("accepts a valid Keiki-Signature and rejects stale or forged ones", () => {
+    const body = Buffer.from('{"type":"keiki.conversation.participant_joined"}');
+    const t = 1_800_000_000;
+    const sig = crypto.createHmac("sha256", "whsec_test").update(`${t}.`).update(body).digest("hex");
+    assert.equal(verifyKeikiEventSignature(`t=${t},v1=bad,v1=${sig}`, body, "whsec_test", t + 10), true);
+    assert.equal(verifyKeikiEventSignature(`t=${t},v1=${sig}`, body, "whsec_test", t + 301), false);
+    assert.equal(verifyKeikiEventSignature(`t=${t},v1=${sig}`, body, "other", t), false);
   });
 });
