@@ -1079,13 +1079,17 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
 
       const personLower = person.trim().toLowerCase();
       const existingMembers = await db.listMembers(ctx.conversationId);
-      const matchedMember = existingMembers.find(
-        (m) =>
-          (parsed.data.payer_sender_id &&
-            m.keikiSenderId.trim().toLowerCase() === parsed.data.payer_sender_id.trim().toLowerCase()) ||
-          m.displayName?.trim().toLowerCase() === personLower ||
-          m.keikiSenderId.trim().toLowerCase() === personLower,
-      );
+      const matchedMember = parsed.data.payer_sender_id
+        ? existingMembers.find(
+            (m) =>
+              m.keikiSenderId.trim().toLowerCase() ===
+              parsed.data.payer_sender_id!.trim().toLowerCase(),
+          )
+        : existingMembers.find(
+            (m) =>
+              m.displayName?.trim().toLowerCase() === personLower ||
+              m.keikiSenderId.trim().toLowerCase() === personLower,
+          );
       const isSelfRequest =
         Boolean(ctx.senderId) &&
         (ctx.displayName?.trim().toLowerCase() === personLower ||
