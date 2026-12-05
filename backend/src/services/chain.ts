@@ -56,6 +56,21 @@ export interface ChainClient {
   setMockApr(symbolOrVault: string, aprBps: number): Promise<{ txHash: string; vault: string; aprBps: number }>;
 }
 
+/**
+ * A chain write that failed. `uncertain` is true when the tx was broadcast but its outcome is unknown
+ * (e.g. the receipt wait timed out), so the caller must not assume it did not land.
+ */
+export class ChainTxError extends Error {
+  constructor(
+    message: string,
+    readonly txHash?: Hex,
+    readonly uncertain = false,
+  ) {
+    super(message);
+    this.name = "ChainTxError";
+  }
+}
+
 const ERC20_MINTABLE_ABI = parseAbi([
   "function mint(address to, uint256 amount) external",
   "function approve(address spender, uint256 amount) external returns (bool)",
@@ -107,6 +122,20 @@ export class ViemChainClient implements ChainClient {
       );
     }
     return this.deployments;
+  }
+
+  /** Waits for `hash` and throws unless it succeeded; a failed wait is reported as uncertain. */
+  private async waitForSuccess(hash: Hex, label: string) {
+    let receipt;
+    try {
+      receipt = await this.getPublicClient().waitForTransactionReceipt({ hash });
+    } catch (err) {
+      throw new ChainTxError(`${label} tx ${hash} outcome unknown: ${(err as Error).message}`, hash, true);
+    }
+    if (receipt.status !== "success") {
+      throw new ChainTxError(`${label} tx ${hash} reverted.`, hash);
+    }
+    return receipt;
   }
 
   private getPublicClient() {
@@ -206,28 +235,36 @@ export class ViemChainClient implements ChainClient {
     const publicClient = this.getPublicClient();
     const { account, client: walletClient } = this.getWalletClient();
 
-    const mintHash = await walletClient.writeContract({
-      address: usdc.address,
-      abi: ERC20_MINTABLE_ABI,
-      functionName: "mint",
-      args: [account.address, amountMicroUsdc],
-    });
-    await publicClient.waitForTransactionReceipt({ hash: mintHash });
-
-    const allowance = await publicClient.readContract({
-      address: usdc.address,
-      abi: ERC20_MINTABLE_ABI,
-      functionName: "allowance",
-      args: [account.address, dep.fundVault],
-    });
-    if (allowance < amountMicroUsdc) {
-      const approveHash = await walletClient.writeContract({
+    // Until the deposit is sent nothing reaches the vault, so an unknown mint/approve outcome is safe to retry.
+    try {
+      const mintHash = await walletClient.writeContract({
         address: usdc.address,
         abi: ERC20_MINTABLE_ABI,
-        functionName: "approve",
-        args: [dep.fundVault, amountMicroUsdc],
+        functionName: "mint",
+        args: [account.address, amountMicroUsdc],
       });
-      await publicClient.waitForTransactionReceipt({ hash: approveHash });
+      await this.waitForSuccess(mintHash, "mint");
+
+      const allowance = await publicClient.readContract({
+        address: usdc.address,
+        abi: ERC20_MINTABLE_ABI,
+        functionName: "allowance",
+        args: [account.address, dep.fundVault],
+      });
+      if (allowance < amountMicroUsdc) {
+        const approveHash = await walletClient.writeContract({
+          address: usdc.address,
+          abi: ERC20_MINTABLE_ABI,
+          functionName: "approve",
+          args: [dep.fundVault, amountMicroUsdc],
+        });
+        await this.waitForSuccess(approveHash, "approve");
+      }
+    } catch (err) {
+      if (err instanceof ChainTxError && err.uncertain) {
+        throw new ChainTxError(`${err.message} No deposit was sent.`, err.txHash);
+      }
+      throw err;
     }
 
     const depositHash = await walletClient.writeContract({
@@ -236,7 +273,7 @@ export class ViemChainClient implements ChainClient {
       functionName: "deposit",
       args: [amountMicroUsdc],
     });
-    const receipt = await publicClient.waitForTransactionReceipt({ hash: depositHash });
+    const receipt = await this.waitForSuccess(depositHash, "deposit");
 
     const logs = parseEventLogs({
       abi: FUND_VAULT_ABI,
@@ -268,7 +305,7 @@ export class ViemChainClient implements ChainClient {
       abi: FUND_VAULT_ABI,
       functionName: "harvest",
     });
-    const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
+    const receipt = await this.waitForSuccess(txHash, "harvest");
 
     const logs = parseEventLogs({
       abi: FUND_VAULT_ABI,
@@ -319,14 +356,14 @@ export class ViemChainClient implements ChainClient {
       functionName: "setWeights",
       args: [orderedWeights],
     });
-    await publicClient.waitForTransactionReceipt({ hash: setHash });
+    await this.waitForSuccess(setHash, "setWeights");
 
     const rebalanceHash = await walletClient.writeContract({
       address: dep.fundVault,
       abi: FUND_VAULT_ABI,
       functionName: "rebalance",
     });
-    const receipt = await publicClient.waitForTransactionReceipt({ hash: rebalanceHash });
+    const receipt = await this.waitForSuccess(rebalanceHash, "rebalance");
 
     const logs = parseEventLogs({
       abi: FUND_VAULT_ABI,
@@ -374,7 +411,7 @@ export class ViemChainClient implements ChainClient {
       functionName: "setApr",
       args: [vaultAddress, BigInt(aprBps)],
     });
-    await publicClient.waitForTransactionReceipt({ hash: txHash });
+    await this.waitForSuccess(txHash, "setApr");
 
     return { txHash, vault: vaultAddress, aprBps };
   }
