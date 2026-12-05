@@ -12,10 +12,10 @@ The work splits into three areas:
 | --- | --- | --- |
 | **Backend** | Stripe, webhooks, ledger, tool HTTP API, chain relayer, Keiki notices | [§4](#4-backend) |
 | **Agentic** | Keiki agent: prompt, tools, group chat, polls, loops, approvals, evals | [§5](#5-agentic) |
-| **DeFi** | Mock stablecoins, Yearn vaults, yield distributor, Curve pool, FundVault, governance | [§6](#6-defi) |
+| **DeFi** | Mock stablecoins, Yearn vaults, yield distributor, Curve pool, FundVault | [§6](#6-defi) |
 
 > **Status**
-> - **DeFi:** contracts built, tested locally and deployed on Sepolia ([§6](#6-defi), addresses in `contracts/deployments/sepolia.json`). Governance is not built yet.
+> - **DeFi:** contracts built, tested locally and deployed on Sepolia ([§6](#6-defi), addresses in `contracts/deployments/sepolia.json`). There is no governance contract: proposals and votes live in the backend DB.
 > - **Agentic:** Keiki agent "FundManager" exists, with the group fund steward prompt (`agent/system-prompt.md`) and group chats on. It has no tools yet.
 > - **Backend:** not started.
 >
@@ -62,11 +62,10 @@ The work splits into three areas:
           │     ├─ yvUSDC ◄─┐                                  │
           │     ├─ yvUSDT ◄─┼─ YieldDistributor (APR knobs,    │
           │     └─ yvUSDS ◄─┘   mint + process_report)         │
-          │  Governance (votes → setWeights) — not built yet   │
           └────────────────────────────────────────────────────┘
 ```
 
-**Agentic, not a workflow:** the backend and contracts only *enforce* rules: the 1:1 mint, harvest-before-balance-change, the vote threshold and the maximum shift per proposal. The agent *decides*. It chooses when to allocate, whether a yield change is worth a proposal, how to explain it, when to nudge voters, and how to answer free-form questions. Events reach it as notices or loop runs, and it picks its own tools.
+**Agentic, not a workflow:** the backend and contracts only *enforce* rules: the 1:1 mint, harvest-before-balance-change, the vote threshold and the maximum shift per proposal (all checked in the backend). The agent *decides*. It chooses when to allocate, whether a yield change is worth a proposal, how to explain it, when to nudge voters, and how to answer free-form questions. Events reach it as notices or loop runs, and it picks its own tools.
 
 ---
 
@@ -86,7 +85,7 @@ Each step is tagged with the area that owns it.
 | 6 | The backend verifies the signature, then marks the payment `settled`, keyed on the event id so it runs at most once. | Backend |
 | 7 | The backend calls `POST /agents/:id/notice` with `{ phone: "<group conversation id>", text: "Payment cs_… $20 from <member> settled" }`. | Backend |
 | 8 | The agent wakes, checks `list_pending_payments`, and decides whether to allocate now or batch. It then calls `allocate_pending_payments()`. | Agentic |
-| 9 | The backend relayer mints 20 mock USDC (6 decimals) and calls `FundVault.deposit(20e6)`. | Backend → DeFi |
+| 9 | The backend (deployer key) mints 20 mock USDC (6 decimals) and calls `FundVault.deposit(20e6)`. | Backend → DeFi |
 | 10 | `FundVault` harvests first, swaps through Curve and deposits into the three Yearn vaults by weight, emitting `Deposited(valueBefore, valueAfter)`. The backend books the harvest yield to existing members, then issues the payer shares at the post-harvest NAV per share. | DeFi → Backend |
 | 11 | The backend indexer records the tx. The tool returns `{ tx_hash, new_weight_bps, pool_total }`. | Backend |
 | 12 | The agent posts a recap in the group: the pool size, the member's share, and the allocation, with an explorer link. | Agentic |
@@ -99,11 +98,11 @@ Edge cases: an expired or abandoned Checkout gets a nudge from the agent after N
 | --- | --- | --- |
 | 1 | A Keiki loop (every 6 h) or a backend cron notice wakes the agent. | Agentic / Backend |
 | 2 | The agent calls `get_vault_state()`. The backend harvests, then reads `FundVault.positions()`, the weights and each vault's APR from `YieldDistributor.yieldOf`. | Agentic → Backend → DeFi |
-| 3 | If the agent judges the gain worthwhile, it calls `propose_reallocation({ targets, rationale })`. The backend records the proposal (onchain once governance exists). | Agentic → Backend → DeFi |
+| 3 | If the agent judges the gain worthwhile, it calls `propose_reallocation({ targets, rationale })`. The backend stores the proposal in the DB (targets, deadline, snapshot of member weights). | Agentic → Backend |
 | 4 | The agent posts a poll with `ask_question`: "Move 30% from B (3.1%) to A (7.8%)? Yes / No". | Agentic |
-| 5 | Each vote arrives with the voter's identity. The agent calls `record_vote`, and the backend records it, weighted by the member's shares. | Agentic → Backend → DeFi |
-| 6 | Votes are tallied by weight. When `yes ≥ 51%`, or the deadline passes, the indexer sees it and sends a notice. | DeFi → Backend |
-| 7 | The agent calls `execute_reallocation` (a governed action, `approval: "ask"`). After approval, the relayer calls `FundVault.setWeights(...)` then `rebalance()`, which harvests first. | Agentic → Backend → DeFi |
+| 5 | Each vote arrives with the voter's identity. The agent calls `record_vote`, and the backend records it, weighted by the member's shares. | Agentic → Backend |
+| 6 | Votes are tallied by weight. When `yes ≥ 51%`, or the deadline passes, the backend sees it and sends a notice. | Backend |
+| 7 | The agent calls `execute_reallocation` (a governed action, `approval: "ask"`). After approval, the backend re-checks the tally and the deployer key calls `FundVault.setWeights(...)` then `rebalance()`, which harvests first. | Agentic → Backend → DeFi |
 | 8 | The agent posts the result with tx links. | Agentic |
 
 ---
@@ -137,18 +136,19 @@ TypeScript service in `backend/` (Hono or Express, viem, SQLite or Postgres). It
 - Needs `KEIKI_API_KEY` with `agents:write`.
 
 ### 4.5 Chain relayer and indexer
-- Relayer: a viem wallet using `RELAYER_PRIVATE_KEY`, separate from the deployer key. It holds USDC's `MINTER_ROLE` and FundVault's `OPERATOR_ROLE` (both currently held by the deployer).
+- Relayer: a viem wallet using the deployer key (`PRIVATE_KEY` in the root `.env`). It already holds every role: USDC `MINTER_ROLE`, FundVault `OPERATOR_ROLE` and admin, and `YieldDistributor` owner. Hackathon only; no separate keys.
+- Governance is off-chain: proposals and votes are DB rows. `execute_reallocation` checks the tally (threshold, deadline, max shift), then sends `FundVault.setWeights` + `rebalance`.
 - Indexer: subscribes to FundVault and YieldDistributor events and updates the DB.
 - `chain.ts`: a typed wrapper generated from the DeFi ABIs. This is the interface contract with DeFi.
 
 ### 4.6 Infra
 - Public HTTPS URL for Stripe and Keiki: `npx @onkeiki/cli dev --port <port>` (a tunnel) for development, any host for the demo.
-- `.env` (gitignored) holds `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `KEIKI_API_KEY`, `KEIKI_AGENT_ID`, `RPC_URL`, `RELAYER_PRIVATE_KEY` and contract addresses. A committed `.env.example` lists the names.
+- `.env` (gitignored) holds `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `KEIKI_API_KEY`, `KEIKI_AGENT_ID`, `RPC_URL`, `PRIVATE_KEY` (deployer) and contract addresses. A committed `.env.example` lists the names.
 
 ### 4.7 Checklist
 - [ ] Service skeleton in `backend/` (Hono or Express, viem, SQLite/Postgres), `.env.example`, tunnel
 - [ ] `chain.ts`: typed wrappers from the contract ABIs plus `contracts/deployments/sepolia.json`
-- [ ] Separate relayer key; grant it USDC `MINTER_ROLE` and FundVault `OPERATOR_ROLE`
+- [ ] Relayer wallet from the deployer key (already holds all roles)
 - [ ] Stripe Checkout per contribution, with metadata (§4.1)
 - [ ] `POST /stripe/webhook`: signature check, idempotent on event id, settled/expired/refund/dispute
 - [ ] Stripe Customer per member plus Customer Portal link
@@ -156,7 +156,8 @@ TypeScript service in `backend/` (Hono or Express, viem, SQLite or Postgres). It
 - [ ] Share accounting: harvest → book yield → mint shares at post-harvest NAV per share
 - [ ] `allocate_pending_payments`: mint USDC 1:1 then `FundVault.deposit`
 - [ ] Withdrawal / refund path through `FundVault.withdraw`
-- [ ] Proposals and weighted vote tally (off-chain until governance contract exists)
+- [ ] Proposals table (targets, rationale, deadline, weight snapshot) and votes table (member, yes/no)
+- [ ] Tally by member share weight; threshold, deadline and max-shift checks
 - [ ] Execution: `FundVault.setWeights` + `rebalance` after a passed vote
 - [ ] Tool routes for every tool in §5.2, with Keiki request verification and sender → member
 - [ ] Keiki notices: payment settled/expired, vote passed/expired, execution confirmed, APY moved
@@ -187,7 +188,7 @@ The Keiki agent lives in `agent/`. Its config is synced with `@onkeiki/agents` (
 | `harvest_fund` | `FundVault.harvest`, book yield to members | allow |
 | `get_fund_state` | Pool, members, weights, "my share" and earnings (harvests first) | allow |
 | `get_vault_state` | Yearn vault positions, simulated APRs, weights | allow |
-| `propose_reallocation` | Create a weights proposal | allow (max shift enforced by backend/governance) |
+| `propose_reallocation` | Create a weights proposal | allow (backend enforces max shift) |
 | `record_vote` | Cast the sender's weighted vote | allow (sender only) |
 | `execute_reallocation` | `FundVault.setWeights` + `rebalance` | `approval: "ask"`, `approvalProof: "verified"` |
 | `set_mock_apy` | `YieldDistributor.setApr` demo knob | admin scope only |
@@ -259,8 +260,6 @@ Per-member principal and interest live in the backend DB, not onchain.
 - [x] `FundVault`: weighted `deposit`, `setWeights`, `rebalance`, `withdraw`, `harvest`, `totalValue`, `positions`
 - [x] Local tests on vendored Yearn v3.0.4 and Curve NG (27 passing)
 - [x] Resumable Sepolia deploy and smoke test; deployed on Sepolia
-- [ ] Governance contract (proposals, share-weighted votes, threshold, deadline, max shift) holding FundVault `OPERATOR_ROLE` for `setWeights`/`rebalance`, or decide votes stay off-chain
-- [ ] Hand roles to a separate relayer key; deployer keeps admin only
 - [ ] `contracts/README.md` with ABIs and events doc for the backend
 - [ ] Etherscan verification (needs `ETHERSCAN_API_KEY`)
 - [ ] Optional: real Yearn strategies instead of idle vaults; price oracle instead of 1:1 stablecoin valuation
@@ -274,7 +273,7 @@ Per-member principal and interest live in the backend DB, not onchain.
 | 0. Setup (½ day) | Service skeleton, `.env.example`, tunnel, Stripe test account | Keiki agent created, steward prompt (done) | Hardhat project, local Yearn/Curve test builds (done) | `talk_to_agent` answers; `npx hardhat test` runs |
 | 1. Money in (1–2 days) | Checkout, webhook, ledger, notice, `allocate_pending_payments` | `create_contribution_link` → DM link → recap | Mock stablecoins, 3 Yearn vaults, Curve pool, `FundVault.deposit` (done) | "invest $20" → link → paid → 20 mUSDC in the vault, weight updated |
 | 2. Observe + propose (1–2 days) | `get_vault_state`, `propose_reallocation`, cron notice | Loop, proposal judgement, poll | `YieldDistributor` APR knobs + harvest (done) | Raising A's APY makes the agent propose in chat |
-| 3. Vote + execute (1–2 days) | `record_vote`, `execute_reallocation`, indexer → notice | Vote handling, governed execute, outcome recap | Governance: weighted votes, threshold → `setWeights` + `rebalance` | 3 of 5 vote yes → weights move onchain |
+| 3. Vote + execute (1–2 days) | `record_vote`, `execute_reallocation`, indexer → notice | Vote handling, governed execute, outcome recap | `setWeights` + `rebalance` (done) | 3 of 5 vote yes → weights move onchain |
 | 4. Demo (1 day) | Hosted backend, error handling | Group chat live, evals | Sepolia deploy (done) + verify | Full flow in a real group |
 
 Suggested owners: **agentic person** → Agentic + Backend tool routes and notices. **DeFi person** → DeFi + `chain.ts` and the relayer.
@@ -294,17 +293,16 @@ docs/        flows, ABI/events, demo script
 
 ## 9. Open questions
 
-1. **Custody:** in v1 the backend relayer votes and deposits on members' behalf. Should members get their own wallets later?
+1. **Custody:** in v1 the backend deposits on members' behalf with the deployer key. Should members get their own wallets later?
 2. **Weights:** contributed principal, or current vault shares (so yield increases voting power)?
 3. **Threshold:** 51% of *total* weight, or of *votes cast* with a quorum? What proposal deadline?
 4. **Channel:** Telegram (free) or iMessage (paid line) for the demo?
 5. **Contribution limits:** min/max per payment, per member, per day?
 6. **Groups:** one agent serving many groups (one `FundVault` per group), or one per deployment?
-7. **Governance:** votes onchain (a governance contract holding FundVault's operator role) or tallied in the backend DB?
 
 ## 10. Risks
 
 - **Regulatory:** pooling and investing others' money is regulated, so stay in Stripe test mode and on testnet.
-- **Relayer key** is a single point of trust. Keep it separate from the deployer key, with minimal roles, and the contracts enforce all rules regardless.
+- **Deployer key** holds every role and executes everything. Fine for a testnet hackathon; production would need separate, minimal-role keys or onchain governance.
 - **Identity:** votes and payments are tied to Keiki sender ids. Unknown senders can't pay or vote.
 - **Mock APYs** are simulated. The agent must label them as such.
