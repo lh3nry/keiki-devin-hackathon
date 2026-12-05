@@ -154,6 +154,15 @@ const RELAY_RATE_LIMIT_MS = 60_000;
 
 type RelayEnvelope = { internal?: boolean; agentId?: string; channel?: { isDirect?: boolean } };
 
+/** Notice the group turn acts on; the agent sometimes wraps the text itself, so that wrapper is dropped. */
+function relayNoticeText(name: string, text: string): string {
+  const message = text.replace(/^.{0,40}?\basked me to (?:pass on|tell [^:,]{0,20})[:,]\s*/i, "");
+  return (
+    `Relay from ${name}, sent privately from their 1:1 chat; ${name} is not speaking in this conversation. ` +
+    `Post it to the group in one short third-person message crediting ${name}, and don't reply to ${name} or add anything: "${message}"`
+  );
+}
+
 function isGroupConversation(conversationId: string): boolean {
   return conversationId.startsWith("imsg:chat:");
 }
@@ -169,7 +178,7 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
       const headers = Object.fromEntries(
         Object.entries(req.headers).map(([k, v]) => [
           k,
-          /^(authorization|x-keiki-secret|cookie)$/i.test(k) ? "<redacted>" : v,
+          /^(authorization|x-keiki-secret|x-orchid-api-key|cookie)$/i.test(k) ? "<redacted>" : v,
         ]),
       );
       console.log(`[tools] ${req.method} ${req.path} headers=${JSON.stringify(headers)} body=${JSON.stringify(req.body)}`);
@@ -827,7 +836,7 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
       try {
         result = await keiki.notifyAgent(
           groupConversationId,
-          `Relay from ${name}, sent from their 1:1 chat: ${parsed.data.text}`,
+          relayNoticeText(name, parsed.data.text),
           agentId,
         );
       } catch (err) {

@@ -414,14 +414,16 @@ describe("End-to-end HTTP flows", () => {
     // A newer 1:1 membership (e.g. from update_payment_method) must not be picked as the group
     await db.upsertMember({ keikiSenderId: "+15550001111", conversationId: "+15550001111", displayName: "Henry" });
     const before = keiki.notices.length;
-    const ok = await relay(direct, "I'm adding $50 next week");
+    const ok = await relay(direct, "Henry asked me to pass on: I'm adding $50 next week");
     assert.equal(ok.status, 200);
     const okBody = (await ok.json()) as { outcome: string; group_conversation_id: string };
     assert.equal(okBody.group_conversation_id, "imsg:chat:group1");
     assert.deepEqual(keiki.notices.slice(before), [
       {
         conversationId: "imsg:chat:group1",
-        text: "Relay from Henry, sent from their 1:1 chat: I'm adding $50 next week",
+        text:
+          "Relay from Henry, sent privately from their 1:1 chat; Henry is not speaking in this conversation. " +
+          "Post it to the group in one short third-person message crediting Henry, and don't reply to Henry or add anything: \"I'm adding $50 next week\"",
         agentId: undefined,
       },
     ]);
@@ -450,7 +452,9 @@ describe("End-to-end HTTP flows", () => {
     assert.equal(trip.status, 200);
     assert.deepEqual(keiki.notices.at(-1), {
       conversationId: "imsg:chat:trip",
-      text: "Relay from a member, sent from their 1:1 chat: count me in",
+      text:
+        "Relay from a member, sent privately from their 1:1 chat; a member is not speaking in this conversation. " +
+        "Post it to the group in one short third-person message crediting a member, and don't reply to a member or add anything: \"count me in\"",
       agentId: "agent_trip",
     });
     const viaCtx = await fetch(`${baseUrl}/tools/relay_to_group`, {
