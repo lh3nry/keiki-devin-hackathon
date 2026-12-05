@@ -102,9 +102,15 @@ test("the hosted trip prompt requires tool-backed writes and authoritative net b
   assert.match(systemPrompt, /Before split_expense, if the roster is unknown or differs from\s+the requested roster, call get_group with the group name and members\. Proceed\s+only if the returned roster matches/);
   assert.match(systemPrompt, /Never say you recorded, split, requested, or paid anything unless the corresponding\s+tool call succeeded in this turn and its result confirms that action/);
   assert.match(systemPrompt, /If a needed\s+tool has not been called, call it first\. A preview is not a completed action/);
-  assert.match(systemPrompt, /Report net balances only from the latest get_balances trip_net\s+output/);
-  assert.match(systemPrompt, /Convert each amount_cents to USD by dividing by 100; a positive amount\s+means the person is owed, a negative amount means they owe, and zero means settled/);
+  assert.match(systemPrompt, /Report net balances only from the latest get_balances output:\s+use trip_net with amount_cents or tripNet with amountCents, whichever it returns/);
+  assert.match(systemPrompt, /Convert each amount to USD by dividing by 100; a positive amount\s+means the person is owed, a negative amount means they owe, and zero means settled/);
   assert.match(systemPrompt, /Never recompute net balances by hand/);
+});
+
+test("the hosted trip prompt sends the exact expense in cents and leaves remainders to the backend", () => {
+  const { systemPrompt } = hostedConfig("trip", "https://tools.example.com");
+  assert.match(systemPrompt, /Set amountCents to the exact expense amount the user stated, converted to integer\s+cents \(\$1,140 becomes 114000\)/);
+  assert.match(systemPrompt, /Never adjust the total to make the shares even;\s+the backend distributes any leftover cents/);
 });
 
 test("the hosted trip prompt requires USD quotes, matching hotel occupancy, and plain text", () => {

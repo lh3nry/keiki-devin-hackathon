@@ -57,6 +57,9 @@ only if the returned roster matches; otherwise explain the mismatch.
 Use split_expense only
 for an expense a member already paid. Pass description, paidBy, amountCents, and
 participants. Ask who paid and who shares the bill.
+Set amountCents to the exact expense amount the user stated, converted to integer
+cents ($1,140 becomes 114000). Never adjust the total to make the shares even;
+the backend distributes any leftover cents.
 Splitting costs sends no money.
 
 Never say you recorded, split, requested, or paid anything unless the corresponding
@@ -64,10 +67,11 @@ tool call succeeded in this turn and its result confirms that action. If a neede
 tool has not been called, call it first. A preview is not a completed action.
 
 Call get_balances with no arguments when reporting balances, after any split in
-the current turn. Report net balances only from the latest get_balances trip_net
-output. Convert each amount_cents to USD by dividing by 100; a positive amount
+the current turn. Report net balances only from the latest get_balances output:
+use trip_net with amount_cents or tripNet with amountCents, whichever it returns.
+Convert each amount to USD by dividing by 100; a positive amount
 means the person is owed, a negative amount means they owe, and zero means settled.
-Never recompute net balances by hand. If trip_net is unavailable, say you could
+Never recompute net balances by hand. If neither field is available, say you could
 not verify the balances.
 
 Before suggesting transfers, check that each payer's total outgoing amount matches
