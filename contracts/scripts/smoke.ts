@@ -2,9 +2,9 @@ import { network } from "hardhat";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { formatUnits, parseEventLogs } from "viem";
-import { curvePoolAbi, TOKENS, vaultAbi, type DefiDeployment } from "./lib/defi.js";
+import { curvePoolAbi, TOKENS, type DefiDeployment } from "./lib/defi.js";
 
-// Harvests every vault, prints vault state, then swaps 100 USDC -> USDS through the Curve pool.
+// Harvests every vault, swaps 100 USDC -> USDS through the Curve pool, then prints the FundVault's holdings.
 const { viem, networkName } = await network.connect();
 const d = JSON.parse(
   readFileSync(path.resolve(import.meta.dirname, "..", "deployments", `${networkName}.json`), "utf8"),
@@ -35,9 +35,9 @@ await publicClient.waitForTransactionReceipt({
 const got = (await usds.read.balanceOf([wallet.account.address])) - before;
 console.log(`Swapped 100 USDC -> ${formatUnits(got, 18)} USDS`);
 
-for (const t of TOKENS) {
-  const vault = d.tokens[t.key]!.vault!;
-  const shares = await publicClient.readContract({ address: vault, abi: vaultAbi, functionName: "balanceOf", args: [wallet.account.address] });
-  const value = await publicClient.readContract({ address: vault, abi: vaultAbi, functionName: "convertToAssets", args: [shares] });
-  console.log(`deployer yv${t.symbol}: ${formatUnits(value, t.decimals)} ${t.symbol}`);
-}
+const fundVault = await viem.getContractAt("FundVault", d.fundVault!.address);
+const [, assets, values] = await fundVault.read.positions();
+TOKENS.forEach((t, i) =>
+  console.log(`FundVault yv${t.symbol}: ${formatUnits(assets[i], t.decimals)} ${t.symbol} ($${formatUnits(values[i], 6)})`),
+);
+console.log(`FundVault total value: $${formatUnits(await fundVault.read.totalValue(), 6)}`);

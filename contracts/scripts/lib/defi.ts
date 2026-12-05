@@ -30,6 +30,9 @@ export const CURVE_POOL = {
   implementationIdx: 0n,
 } as const;
 
+/** Target weights for the FundVault, in TOKENS order. */
+export const DEFAULT_WEIGHTS_BPS = [3334, 3333, 3333];
+
 export const yearnFactoryAbi = parseAbi([
   "function deploy_new_vault(address asset, string name, string symbol, address role_manager, uint256 profit_max_unlock_time) returns (address)",
   "event NewVault(address indexed vault_address, address indexed asset)",
@@ -82,6 +85,7 @@ export interface DefiDeployment {
   tokens: Partial<Record<TokenKey, TokenDeployment>>;
   yieldDistributor?: Address;
   curvePool?: { address: Address; coins: TokenKey[]; seeded?: boolean };
+  fundVault?: { address: Address; weightsBps: number[] };
   demoDeposits?: boolean;
 }
 
@@ -92,7 +96,7 @@ export interface DeployOptions {
   save?: (state: DefiDeployment) => void | Promise<void>;
   /** Whole tokens of each coin to seed the Curve pool with. */
   poolSeed?: bigint;
-  /** Whole tokens of each coin the deployer deposits into each vault. */
+  /** Whole USDC the deployer deposits through the FundVault. */
   demoDeposit?: bigint;
   log?: (msg: string) => void;
 }
@@ -216,18 +220,37 @@ export async function deployDefi(viem: Viem, opts: DeployOptions = {}): Promise<
     await save();
   }
 
-  if (!s.demoDeposits && opts.demoDeposit) {
-    await send(await distributor.write.harvest());
-    for (const k of keys) {
-      const info = s.tokens[k]!;
-      const amount = units(k, opts.demoDeposit);
-      const token = await viem.getContractAt("MockStablecoin", info.address);
-      await send(await token.write.mint([deployer, amount]));
-      await send(await token.write.approve([info.vault!, amount]));
-      await send(await wallet.writeContract({ address: info.vault!, abi: vaultAbi, functionName: "deposit", args: [amount, deployer] }));
+  if (!s.fundVault) {
+    const fv = await viem.deployContract("FundVault", [
+      deployer,
+      s.tokens.USDC!.address,
+      s.curvePool.address,
+      s.yieldDistributor,
+    ]);
+    s.fundVault = { address: fv.address, weightsBps: [] };
+    log(`FundVault: ${fv.address}`);
+    await save();
+  }
+  const fundVault = await viem.getContractAt("FundVault", s.fundVault.address);
+  if (!s.fundVault.weightsBps.length) {
+    const existing = (await fundVault.read.allocations()).length;
+    for (const [i, k] of keys.entries()) {
+      if (i >= existing) await send(await fundVault.write.addAllocation([s.tokens[k]!.vault!]));
     }
+    await send(await fundVault.write.setWeights([DEFAULT_WEIGHTS_BPS]));
+    s.fundVault.weightsBps = [...DEFAULT_WEIGHTS_BPS];
+    log(`FundVault weights: ${DEFAULT_WEIGHTS_BPS.join("/")} bps`);
+    await save();
+  }
+
+  if (!s.demoDeposits && opts.demoDeposit) {
+    const amount = units("USDC", opts.demoDeposit);
+    const usdc = await viem.getContractAt("MockStablecoin", s.tokens.USDC!.address);
+    await send(await usdc.write.mint([deployer, amount]));
+    await send(await usdc.write.approve([fundVault.address, amount]));
+    await send(await fundVault.write.deposit([amount]));
     s.demoDeposits = true;
-    log(`Deposited ${opts.demoDeposit} of each coin into its vault`);
+    log(`Deposited ${opts.demoDeposit} USDC through the FundVault`);
     await save();
   }
 
