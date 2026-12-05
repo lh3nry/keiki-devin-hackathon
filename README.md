@@ -4,7 +4,7 @@ An agent that runs a shared investment fund for a group chat. Members ask to inv
 
 **Keiki** ([onkeiki.com](https://onkeiki.com)) is the interface layer: group chat, polls, approvals, memory and the agent loop.
 **Stripe** (test mode) handles payments.
-**Yearn V3** on **Sepolia**, or an Anvil fork of it, handles allocation, using mock tokens and mock strategies.
+**Yearn V3** on **Sepolia**, or a local Hardhat fork of it, handles allocation, using mock tokens and mock strategies.
 
 The work splits into three areas:
 
