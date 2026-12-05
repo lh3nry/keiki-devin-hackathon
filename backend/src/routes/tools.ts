@@ -4,9 +4,7 @@ import { z } from "zod";
 import type { Database, ProposalStatus } from "../db/index.js";
 import {
   applyExplicitHarvest,
-  centsToMicroUsdc,
   chargeRebalanceCost,
-  creditDeposit,
   formatUsdFromCents,
   formatUsdFromMicroUsdc,
   memberSwapCostMicroUsdc,
@@ -17,9 +15,10 @@ import {
   totalPoolMicroUsdc,
   validateTargetWeights,
 } from "../services/accounting.js";
-import { ChainTxError, type ChainClient } from "../services/chain.js";
+import type { ChainClient } from "../services/chain.js";
+import { AllocationUncertainError, allocatePendingPayments } from "../services/allocation.js";
 import type { AppConfig } from "../services/config.js";
-import type { KeikiService } from "../services/keiki.js";
+import { isPhoneNumber, type KeikiService } from "../services/keiki.js";
 import type { StripeService } from "../services/stripe.js";
 
 export interface ToolsRouterDeps {
@@ -29,8 +28,6 @@ export interface ToolsRouterDeps {
   stripe: StripeService;
   keiki: KeikiService;
 }
-
-const E164 = /^\+[1-9]\d{7,14}$/;
 
 class HttpError extends Error {
   constructor(
@@ -224,7 +221,7 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
       const amountUsd = formatUsdFromCents(record.amountCents);
 
       // Deliver through the member's own 1:1 chat via a Keiki notice, so the URL never reaches a group reply.
-      if (E164.test(ctx.senderId) && keiki.isConfigured) {
+      if (isPhoneNumber(ctx.senderId) && keiki.isConfigured) {
         let outcome: string | undefined;
         try {
           const result = await keiki.notifyAgent(
@@ -316,71 +313,28 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
     "/allocate_pending_payments",
     asyncHandler(async (req, res) => {
       const ctx = extractToolContext(req, false);
-      // Claiming moves the payments to "allocating", so a concurrent or retried call cannot deposit them again.
-      const pending = await db.claimPendingPayments(ctx.conversationId);
-      if (pending.length === 0) {
+      let out;
+      try {
+        out = await allocatePendingPayments(db, chain, ctx.conversationId);
+      } catch (err) {
+        if (err instanceof AllocationUncertainError) throw new HttpError(502, err.message);
+        throw err;
+      }
+      if (!out) {
         res.json({
           allocated: false,
           message: "No pending settled payments to allocate.",
         });
         return;
       }
+      const { allocation, totalAmountCents, addedMicroUsdc, swapCostMicroUsdc } = out;
+      const totalMintMicroUsdc = out.mintedMicroUsdc;
+      const harvestedYield = out.harvestedYieldMicroUsdc;
+      const chainRes = out.chain;
+      const pending = out.payments;
 
-      // Enforce 1:1 mint invariant: total micro-USDC === sum(cents * 10^4)
-      let totalAmountCents = 0;
-      let totalMintMicroUsdc = 0n;
-      for (const payment of pending) {
-        totalAmountCents += payment.amountCents;
-        totalMintMicroUsdc += centsToMicroUsdc(payment.amountCents);
-      }
-
-      const paymentIds = pending.map((p) => p.id);
-      let chainRes;
-      try {
-        chainRes = await chain.mintAndDeposit(totalMintMicroUsdc);
-      } catch (err) {
-        if (err instanceof ChainTxError && err.uncertain) {
-          throw new HttpError(
-            502,
-            `Deposit ${err.txHash} was sent but its outcome is unknown. Payments ${paymentIds.join(", ")} stay "allocating" until reconciled by hand.`,
-          );
-        }
-        await db.releaseClaimedPayments(paymentIds);
-        throw err;
-      }
-      const valueBefore = BigInt(chainRes.valueBeforeMicroUsdc);
-
-      // FundVault.deposit() harvests first: credit any pre-deposit yield delta since last NAV
-      const { yieldMicroUsdc: harvestedYield } = await reconcilePreOpHarvest(
-        db,
-        valueBefore,
-        chainRes.txHash,
-        ctx.conversationId,
-      );
-
-      const { addedMicroUsdc, swapCostMicroUsdc } = await creditDeposit(
-        db,
-        pending,
-        valueBefore,
-        BigInt(chainRes.valueAfterMicroUsdc),
-      );
-
-      await db.setLastOnchainNav(chainRes.valueAfterMicroUsdc);
-
-      const allocation = await db.createAllocation({
-        conversationId: ctx.conversationId,
-        paymentIds: pending.map((p) => p.id),
-        totalAmountCents,
-        mintedMicroUsdc: totalMintMicroUsdc.toString(),
-        txHash: chainRes.txHash,
-        valueBeforeMicroUsdc: chainRes.valueBeforeMicroUsdc,
-        valueAfterMicroUsdc: chainRes.valueAfterMicroUsdc,
-      });
-
-      await db.markPaymentsAllocated(paymentIds, allocation.id);
-
-      const updatedMembers = await db.listMembers(ctx.conversationId);
-      const poolTotal = totalPoolMicroUsdc(updatedMembers);
+      const updatedMembers = out.members;
+      const poolTotal = out.poolTotalMicroUsdc;
 
       res.json({
         allocated: true,

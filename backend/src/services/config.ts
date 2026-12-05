@@ -40,6 +40,10 @@ export interface AppConfig {
   keikiWebhookSecret?: string;
   /** Log incoming /tools requests (secrets redacted). On unless LOG_TOOL_REQUESTS=false. */
   logToolRequests?: boolean;
+  /** Invest a payment as soon as its Stripe webhook settles it. On unless AUTO_ALLOCATE=false. */
+  autoAllocate?: boolean;
+  /** Keiki conversation id of the group chat, for posting allocation recaps. */
+  keikiGroupConversationId?: string;
   adminSenderIds: Set<string>;
   chainMode: "live" | "mock";
   sepoliaRpcUrl: string;
@@ -171,6 +175,8 @@ export function loadConfig(): AppConfig {
     keikiAgentId: process.env.KEIKI_AGENT_ID || undefined,
     keikiWebhookSecret: process.env.KEIKI_WEBHOOK_SECRET || undefined,
     logToolRequests: process.env.LOG_TOOL_REQUESTS !== "false",
+    autoAllocate: process.env.AUTO_ALLOCATE !== "false",
+    keikiGroupConversationId: process.env.KEIKI_GROUP_CONVERSATION_ID || undefined,
     adminSenderIds,
     chainMode,
     sepoliaRpcUrl: process.env.SEPOLIA_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com",

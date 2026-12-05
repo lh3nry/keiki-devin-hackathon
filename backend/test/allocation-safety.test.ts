@@ -19,6 +19,8 @@ class SilentKeiki implements KeikiService {
   async notifyAgent() {
     return { delivered: true, status: 200 };
   }
+  async sendMessage() {}
+
   verifyToolRequest(): boolean {
     return true;
   }
@@ -332,6 +334,8 @@ describe("Private payment link delivery", () => {
       this.notices.push({ phone, text });
       return { delivered: true, status: 200, outcome: this.outcome };
     }
+    async sendMessage() {}
+
     verifyToolRequest(): boolean {
       return true;
     }
@@ -375,6 +379,76 @@ describe("Private payment link delivery", () => {
       const byName = await call("Alice");
       assert.ok(byName.url);
       assert.equal(keiki.notices.length, 2);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await db.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Auto-allocation after a Stripe payment", () => {
+  class RecordingKeiki implements KeikiService {
+    readonly isConfigured = true;
+    readonly notices: Array<{ phone: string; text: string }> = [];
+    readonly messages: Array<{ conversationId: string; text: string }> = [];
+    async notifyAgent(phone: string, text: string) {
+      this.notices.push({ phone, text });
+      return { delivered: true, status: 200, outcome: "ran" };
+    }
+    async sendMessage(conversationId: string, text: string) {
+      this.messages.push({ conversationId, text });
+    }
+    verifyToolRequest(): boolean {
+      return true;
+    }
+  }
+
+  it("invests the payment, tells the payer privately and posts a group recap", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "gf-auto-alloc-"));
+    const dbPath = path.join(tmpDir, "db.json");
+    const db = new JsonFileDatabase(dbPath);
+    await db.init();
+    const keiki = new RecordingKeiki();
+    const app = createApp({
+      config: { ...makeConfig(dbPath), autoAllocate: true, keikiGroupConversationId: "conv_group" },
+      db,
+      chain: new MockChainClient(),
+      stripe: new MockStripeService(),
+      keiki,
+    });
+    const server = app.listen(0);
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    const { port } = server.address() as { port: number };
+    try {
+      const member = await db.upsertMember({ keikiSenderId: "+15551234567", conversationId: "default" });
+      const res = await fetch(`http://127.0.0.1:${port}/stripe/webhook`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "stripe-signature": "t=1,v1=mock" },
+        body: JSON.stringify({
+          id: "evt_auto_1",
+          type: "checkout.session.completed",
+          data: {
+            object: {
+              id: "cs_auto_1",
+              amount_total: 5000,
+              payment_status: "paid",
+              payment_intent: "pi_auto_1",
+              metadata: { member_id: member.id, conversation_id: "default" },
+            },
+          },
+        }),
+      });
+      assert.equal(res.status, 200);
+
+      for (let i = 0; i < 50 && keiki.messages.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+
+      const payments = await db.listPayments("default");
+      assert.equal(payments[0].status, "allocated");
+      assert.equal(keiki.notices[0].phone, "+15551234567");
+      assert.match(keiki.notices[0].text, /\$50\.00 .*invested/);
+      assert.equal(keiki.messages[0].conversationId, "conv_group");
+      assert.match(keiki.messages[0].text, /…4567 added \$50\.00 to the fund\. Pool is now \$50\.00 across 1 member, invested USDC/);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await db.close();

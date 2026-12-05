@@ -30,6 +30,8 @@ export function createApp(deps: AppDependencies): Express {
       db: deps.db,
       stripe: deps.stripe,
       keiki: deps.keiki,
+      chain: deps.chain,
+      config: deps.config,
     }),
   );
 
