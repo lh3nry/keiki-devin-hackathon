@@ -255,11 +255,14 @@ This prototype uses the hosted loop and backend webhook layout above, with three
 separate Keiki agent configurations in `agent/hosted.ts`. It does not use real
 payment rails, contacts, orders, or an AI Gateway key.
 
-| Agent | Mock tools |
+These links point to the copies in Ishwak's Organization. Henry's Organization
+retains its existing agents.
+
+| Keiki agent | Mock tools |
 | --- | --- |
-| Group Fund (reuse `f24e7c1d-88e6-4eb8-892a-107644f72d01`) | `get_group`, `record_contribution`, `get_balances`, `request_payment`, `send_payout` |
-| Group Trip | `get_group`, `split_expense`, `get_balances`, `request_payment` |
-| Secret Santa | `get_group`, `draw_secret_santa`, `request_payment`, `purchase_gift` |
+| [Group Fund](https://onkeiki.com/agents/58766042-29ce-4c59-90fd-110eca697036) | `get_group`, `record_contribution`, `get_balances`, `request_payment`, `send_payout` |
+| [Group Trip](https://onkeiki.com/agents/21f70e06-a25a-4210-a3af-83d796007c56) | `get_group`, `split_expense`, `get_balances`, `request_payment` |
+| [Secret Santa](https://onkeiki.com/agents/1a3c42e3-0600-4d56-9ba4-6c0528b42538) | `get_group`, `draw_secret_santa`, `request_payment`, `purchase_gift` |
 
 Each configuration enables group chats with mention-only replies. In the group
 thread the agent acts as concierge, and payment previews and confirmations happen
