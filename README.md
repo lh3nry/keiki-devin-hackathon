@@ -268,6 +268,9 @@ does not link group and private ledgers or deliver Secret Santa assignments.
 
 ### Run locally
 
+The Vercel preview serves an informational page only. The webhook backend runs
+separately because its SQLite file must persist across requests and restarts.
+
 Use Node.js 24 (`nvm use` if installed).
 
 ```sh
