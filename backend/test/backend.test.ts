@@ -225,6 +225,7 @@ describe("End-to-end HTTP flows", () => {
     });
     assert.equal(linkAlice.status, 200);
     assert.equal(linkAlice.json.url, `http://localhost:3000/pay/${linkAlice.json.request_id}`);
+    assert.match(linkAlice.json.delivery, /send_direct_message/);
     const redirect = await fetch(`${baseUrl}/pay/${linkAlice.json.request_id}`, { redirect: "manual" });
     assert.equal(redirect.status, 302);
     assert.ok(redirect.headers.get("location")?.startsWith("https://checkout.stripe.com/"));
