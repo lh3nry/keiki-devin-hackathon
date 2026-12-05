@@ -767,15 +767,16 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
       }
 
       const senderId = ctx.senderId || ctx.conversationId;
+      const memberSenderId = config.senderAliases[senderId] ?? senderId;
       const groupMemberships = (await db.listMembers())
-        .filter((m) => m.keikiSenderId === senderId && m.conversationId !== ctx.conversationId)
+        .filter((m) => m.keikiSenderId === memberSenderId && m.conversationId !== ctx.conversationId)
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
       const member = groupMemberships[0];
       if (!member) {
         throw new HttpError(403, "This sender is not a member of any fund group, so nothing was relayed.");
       }
 
-      const last = lastRelayAt.get(senderId);
+      const last = lastRelayAt.get(member.id);
       if (last !== undefined && Date.now() - last < RELAY_RATE_LIMIT_MS) {
         throw new HttpError(429, "Only one relay per minute. Try again shortly.");
       }
@@ -783,7 +784,7 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         throw new HttpError(503, "Keiki notices are not configured on the backend.");
       }
 
-      lastRelayAt.set(senderId, Date.now());
+      lastRelayAt.set(member.id, Date.now());
       const name = member.displayName ?? ctx.displayName ?? "a member";
       let result: { outcome?: string; error?: string };
       try {

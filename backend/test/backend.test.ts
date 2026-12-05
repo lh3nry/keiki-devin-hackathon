@@ -81,6 +81,7 @@ function makeTestConfig(dbFilePath: string): AppConfig {
     maxContributionCents: 1_000_000,
     keikiApiBaseUrl: "https://api.onkeiki.com",
     adminSenderIds: new Set(["admin_1"]),
+    senderAliases: { "henry@example.com": "+15550001111" },
     chainMode: "mock",
     sepoliaRpcUrl: "http://127.0.0.1:8545",
     explorerTxBaseUrl: "https://sepolia.etherscan.io/tx/",
@@ -397,6 +398,9 @@ describe("End-to-end HTTP flows", () => {
     ]);
 
     assert.equal((await relay(direct, "again")).status, 429);
+    // Same member under another identity: resolved through senderAliases, so also rate-limited
+    const aliased = { phone: "henry@example.com", channel: { userId: "henry@example.com", isDirect: true } };
+    assert.equal((await relay(aliased, "via email")).status, 429);
     assert.equal((await relay({ phone: "+15559999999" }, "hi")).status, 403);
     assert.equal((await relay({ phone: "imsg:chat:group1", userId: "+15550001111" }, "hi")).status, 400);
     assert.equal((await relay({ phone: "imsg:chat:group2", userId: "+15552222222" }, "hi")).status, 400);

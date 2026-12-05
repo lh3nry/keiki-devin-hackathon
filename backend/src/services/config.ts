@@ -39,6 +39,8 @@ export interface AppConfig {
   keikiAgentId?: string;
   keikiWebhookSecret?: string;
   adminSenderIds: Set<string>;
+  /** Maps another identity of a sender (e.g. Apple ID email over SMS) to their group sender id. */
+  senderAliases: Record<string, string>;
   chainMode: "live" | "mock";
   sepoliaRpcUrl: string;
   relayerPrivateKey?: `0x${string}`;
@@ -169,6 +171,7 @@ export function loadConfig(): AppConfig {
     keikiAgentId: process.env.KEIKI_AGENT_ID || undefined,
     keikiWebhookSecret: process.env.KEIKI_WEBHOOK_SECRET || undefined,
     adminSenderIds,
+    senderAliases: JSON.parse(process.env.KEIKI_SENDER_ALIASES || "{}") as Record<string, string>,
     chainMode,
     sepoliaRpcUrl: process.env.SEPOLIA_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com",
     relayerPrivateKey: normalizePrivateKey(process.env.RELAYER_PRIVATE_KEY),
