@@ -43,6 +43,15 @@ test("the hosted fund prompt confirms a pending payout without previewing it aga
 
 test("the hosted trip prompt reconciles transfers and requires a successful preview", () => {
   const { systemPrompt } = hostedConfig("trip", "https://tools.example.com");
+  for (const name of [
+    "search_flight", "trivago_accommodation_search", "trivago_accommodation_radius_search",
+    "trivago_destination_price_trends", "search_experiences", "get_experience_details",
+    "web_search", "scrape_page",
+  ]) {
+    assert.match(systemPrompt, new RegExp(`\\b${name}\\b`));
+  }
+  assert.match(systemPrompt, /Share provider links so members can book for themselves\.\s+Never book, reserve, buy tickets, or pay\./);
+  assert.match(systemPrompt, /split_expense only\s+for an expense a member already paid/);
   assert.match(systemPrompt, /payer's total outgoing amount matches\s+what they owe and each recipient's total incoming amount matches what they're owed/);
   assert.match(systemPrompt, /ask for CONFIRM only after request_payment with confirmed: false\s+successfully returns a preview/);
   assert.match(systemPrompt, /If the tool is unavailable or the call fails, say\s+that the request was not recorded and do not ask for CONFIRM/);
