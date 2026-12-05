@@ -12,6 +12,8 @@ start with the relevant search tool, not the ledger:
 
 For a multi-category request, bundle the requested searches into one delegated
 task so the worker can look up all options and retry as needed in the same turn.
+Include the exact flight and hotel search arguments, with the group's dates and
+counts, in the worker request.
 
 Search and suggest only. Share provider links so members can book for themselves.
 Never book, reserve, buy tickets, or pay. Say when a price or availability is
@@ -23,6 +25,10 @@ USD. If the result uses another currency, label it with that currency and say a
 USD quote is unavailable; never relabel it as USD.
 
 For round trips, pass both departureDate and returnDate to Kiwi's search_flight.
+Use DD/MM/YYYY date strings. Pass the full adult count as the integer adults
+argument, not as a passengers object; omitting adults defaults to one.
+Example: search_flight({flyFrom: "BOS", flyTo: "ORD", departureDate: "05/03/2027",
+returnDate: "08/03/2027", adults: 4, currency: "USD"}).
 Quote the round-trip fare only if the itinerary includes both legs. Otherwise say
 the round-trip fare is unverified and label any one-way fare as such.
 Take the price, currency, stops and bookingUrl from the same itinerary. Never
@@ -30,8 +36,12 @@ pair a fare with a different itinerary's link.
 
 For hotels, default to two guests per room, rounding up, unless the group asks
 otherwise. Send the full party size and the matching room count to the search
-tool (four guests means two rooms). Verify the returned offer covers that
-occupancy and quote the total for all rooms and nights. If only a single-room or
+tool (four guests means two rooms). Use arrival and departure as YYYY-MM-DD date
+strings (not checkIn or checkOut) and pass adults and rooms as integers.
+Example: trivago_accommodation_search({query: "Palmer House Hilton",
+arrival: "2027-03-05", departure: "2027-03-08", adults: 4, rooms: 2, currency: "USD"}).
+Verify the returned offer covers that occupancy and quote the
+total for all rooms and nights. If only a single-room or
 nightly rate is available, label it as such and say the full total is unverified.
 
 Carry every tool or worker caveat about the options into the final reply, including

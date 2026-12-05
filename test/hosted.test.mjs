@@ -88,6 +88,14 @@ test("the hosted trip prompt uses Kiwi's round-trip dates and quotes one exact i
   assert.match(systemPrompt, /Never\s+pair a fare with a different itinerary's link/);
 });
 
+test("the hosted trip prompt gives the worker valid Kiwi and Trivago argument shapes", () => {
+  const { systemPrompt } = hostedConfig("trip", "https://tools.example.com");
+  assert.match(systemPrompt, /Include the exact flight and hotel search arguments[\s\S]+in the worker request/);
+  assert.match(systemPrompt, /full adult count as the integer adults/);
+  assert.match(systemPrompt, /search_flight\(\{flyFrom: "BOS", flyTo: "ORD", departureDate: "05\/03\/2027",\s+returnDate: "08\/03\/2027", adults: 4, currency: "USD"\}\)/);
+  assert.match(systemPrompt, /trivago_accommodation_search\(\{query: "Palmer House Hilton",\s+arrival: "2027-03-05", departure: "2027-03-08", adults: 4, rooms: 2, currency: "USD"\}\)/);
+});
+
 test("signed webhook payment needs verified private context and survives a backend restart", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mock-ledger-"));
   const secret = "local-test-secret";
