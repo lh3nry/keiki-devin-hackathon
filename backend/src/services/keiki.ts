@@ -4,7 +4,11 @@ import type { AppConfig } from "./config.js";
 
 export interface KeikiService {
   readonly isConfigured: boolean;
-  notifyAgent(conversationId: string, text: string): Promise<{ delivered: boolean; status?: number }>;
+  notifyAgent(
+    conversationId: string,
+    text: string,
+    agentId?: string,
+  ): Promise<{ delivered: boolean; status?: number; agentId?: string }>;
   verifyToolRequest(req: Request): boolean;
 }
 
@@ -22,18 +26,20 @@ export class HttpKeikiService implements KeikiService {
   }
 
   get isConfigured(): boolean {
-    return Boolean(this.apiKey && this.agentId);
+    return Boolean(this.apiKey);
   }
 
   async notifyAgent(
     conversationId: string,
     text: string,
-  ): Promise<{ delivered: boolean; status?: number }> {
-    if (!this.apiKey || !this.agentId) {
+    agentId?: string,
+  ): Promise<{ delivered: boolean; status?: number; agentId?: string }> {
+    const targetAgentId = agentId || this.agentId;
+    if (!this.apiKey || !targetAgentId) {
       return { delivered: false };
     }
 
-    const url = `${this.apiBaseUrl}/api/v1/developer/agents/${encodeURIComponent(this.agentId)}/notice`;
+    const url = `${this.apiBaseUrl}/api/v1/developer/agents/${encodeURIComponent(targetAgentId)}/notice`;
     const res = await fetch(url, {
       method: "POST",
       headers: {
@@ -51,7 +57,7 @@ export class HttpKeikiService implements KeikiService {
       throw new Error(`Keiki notice failed (${res.status}): ${body}`);
     }
 
-    return { delivered: true, status: res.status };
+    return { delivered: true, status: res.status, agentId: targetAgentId };
   }
 
   verifyToolRequest(req: Request): boolean {
@@ -74,16 +80,50 @@ export class HttpKeikiService implements KeikiService {
       }
     }
 
-    // 2. HMAC-SHA256 signature over raw body via x-keiki-signature
+    // 2. Keiki API key header (x-orchid-api-key) when KEIKI_API_KEY is configured
+    const orchidKey = req.header("x-orchid-api-key");
+    if (orchidKey && this.apiKey) {
+      const candidate = Buffer.from(orchidKey, "utf8");
+      const expectedKey = Buffer.from(this.apiKey, "utf8");
+      if (
+        candidate.length === expectedKey.length &&
+        crypto.timingSafeEqual(candidate, expectedKey)
+      ) {
+        return true;
+      }
+    }
+
+    // 3. HMAC-SHA256 signature via x-keiki-signature (timestamped `${ts}.${rawBody}` or rawBody)
     const signature = req.header("x-keiki-signature");
     const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
     if (signature && rawBody) {
+      const normalized = signature.replace(/^sha256=/i, "").toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(normalized)) {
+        return false;
+      }
+      const sigBuf = Buffer.from(normalized, "utf8");
+
+      const timestamp = req.header("x-keiki-timestamp");
+      if (timestamp !== undefined) {
+        if (
+          !/^\d{10}$/.test(timestamp) ||
+          Math.abs(Date.now() / 1000 - Number(timestamp)) > 300
+        ) {
+          return false;
+        }
+        const expected = crypto
+          .createHmac("sha256", this.webhookSecret)
+          .update(`${timestamp}.`)
+          .update(rawBody)
+          .digest("hex");
+        const expBuf = Buffer.from(expected, "utf8");
+        return sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf);
+      }
+
       const expected = crypto
         .createHmac("sha256", this.webhookSecret)
         .update(rawBody)
         .digest("hex");
-      const normalized = signature.replace(/^sha256=/i, "");
-      const sigBuf = Buffer.from(normalized, "utf8");
       const expBuf = Buffer.from(expected, "utf8");
       if (sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf)) {
         return true;

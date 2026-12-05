@@ -17,6 +17,7 @@ import type {
   PaymentStatus,
   ProcessedStripeEvent,
   Proposal,
+  ScenarioState,
   UpsertMemberInput,
   Vote,
 } from "./types.js";
@@ -32,6 +33,7 @@ interface JsonStoreData {
   votes: Vote[];
   harvests: HarvestRecord[];
   processedStripeEvents: ProcessedStripeEvent[];
+  scenarioStates: Record<string, ScenarioState>;
 }
 
 function emptyStore(): JsonStoreData {
@@ -46,6 +48,7 @@ function emptyStore(): JsonStoreData {
     votes: [],
     harvests: [],
     processedStripeEvents: [],
+    scenarioStates: {},
   };
 }
 
@@ -208,6 +211,10 @@ export class JsonFileDatabase implements Database {
         id: input.id ?? makeId("preq"),
         memberId: input.memberId,
         conversationId: input.conversationId,
+        agentId: input.agentId,
+        pool: input.pool,
+        person: input.person,
+        collect: input.collect,
         amountCents: input.amountCents,
         stripeCheckoutSessionId: input.stripeCheckoutSessionId,
         checkoutUrl: input.checkoutUrl,
@@ -271,6 +278,10 @@ export class JsonFileDatabase implements Database {
         paymentRequestId: input.paymentRequestId,
         memberId: input.memberId,
         conversationId: input.conversationId,
+        agentId: input.agentId,
+        pool: input.pool,
+        person: input.person,
+        collect: input.collect,
         amountCents: input.amountCents,
         status: input.status ?? "settled",
         createdAt: now,
@@ -514,6 +525,20 @@ export class JsonFileDatabase implements Database {
         eventType,
         processedAt: nowIso(),
       });
+    });
+  }
+
+  // ----------------------------------------------------------- Scenario state
+
+  async getScenarioState(conversationId: string): Promise<ScenarioState | null> {
+    await this.ensureInit();
+    const state = this.data.scenarioStates[conversationId];
+    return state ? structuredClone(state) : null;
+  }
+
+  async saveScenarioState(conversationId: string, state: ScenarioState): Promise<void> {
+    await this.enqueueWrite(() => {
+      this.data.scenarioStates[conversationId] = structuredClone(state);
     });
   }
 }

@@ -1,8 +1,9 @@
 import { Router, type Request, type Response } from "express";
 import type Stripe from "stripe";
-import type { Database } from "../db/index.js";
+import type { Database, ScenarioPool } from "../db/index.js";
 import { applyRefundToMember, formatUsdFromCents } from "../services/accounting.js";
 import type { KeikiService } from "../services/keiki.js";
+import { creditSantaPool } from "../services/scenarios.js";
 import type { StripeService } from "../services/stripe.js";
 
 export interface StripeWebhookDeps {
@@ -52,9 +53,14 @@ export function createStripeWebhookRouter(deps: StripeWebhookDeps): Router {
   return router;
 }
 
-async function safeNotify(keiki: KeikiService, conversationId: string, text: string): Promise<void> {
+async function safeNotify(
+  keiki: KeikiService,
+  conversationId: string,
+  text: string,
+  agentId?: string,
+): Promise<void> {
   try {
-    await keiki.notifyAgent(conversationId, text);
+    await keiki.notifyAgent(conversationId, text, agentId);
   } catch (err) {
     console.warn(`[keiki] Failed to send notice to ${conversationId}:`, (err as Error).message);
   }
@@ -84,6 +90,11 @@ async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): 
 
       const memberId = meta.member_id ?? reqRecord?.memberId;
       const conversationId = meta.conversation_id ?? reqRecord?.conversationId;
+      const agentId = meta.agent_id ?? reqRecord?.agentId;
+      const pool = (meta.pool as ScenarioPool | undefined) ?? reqRecord?.pool;
+      const person = meta.person ?? reqRecord?.person;
+      const collect =
+        meta.collect !== undefined ? meta.collect === "true" : reqRecord?.collect;
       const amountCents = session.amount_total ?? reqRecord?.amountCents ?? 0;
 
       if (!memberId || !conversationId || amountCents <= 0) {
@@ -107,16 +118,29 @@ async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): 
         paymentRequestId: reqRecord?.id,
         memberId,
         conversationId,
+        agentId,
+        pool,
+        person,
+        collect,
         amountCents,
         status: "settled",
       });
 
+      let noticeSuffix = "";
+      if (pool === "santa" && collect !== false) {
+        const santaPoolCents = await creditSantaPool(db, conversationId, amountCents);
+        noticeSuffix = ` Credited Secret Santa pool (now ${formatUsdFromCents(santaPoolCents)}).`;
+      } else if (pool === "trip") {
+        noticeSuffix = " Trip reimbursement settled.";
+      }
+
       const member = await db.getMemberById(memberId);
-      const label = member?.displayName ?? member?.keikiSenderId ?? memberId;
+      const label = person ?? member?.displayName ?? member?.keikiSenderId ?? memberId;
       await safeNotify(
         keiki,
         conversationId,
-        `Payment ${session.id} ${formatUsdFromCents(amountCents)} from ${label} settled.`,
+        `Payment ${session.id} ${formatUsdFromCents(amountCents)} from ${label} settled.${noticeSuffix}`,
+        agentId,
       );
       return;
     }
@@ -133,6 +157,7 @@ async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): 
       }
 
       const conversationId = meta.conversation_id ?? reqRecord?.conversationId;
+      const agentId = meta.agent_id ?? reqRecord?.agentId;
       const memberId = meta.member_id ?? reqRecord?.memberId;
       const amountCents = session.amount_total ?? reqRecord?.amountCents ?? 0;
 
@@ -143,6 +168,7 @@ async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): 
           keiki,
           conversationId,
           `Payment link ${session.id} (${formatUsdFromCents(amountCents)}) for ${label} expired unpaid.`,
+          agentId,
         );
       }
       return;
@@ -179,6 +205,7 @@ async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): 
         keiki,
         payment.conversationId,
         `Payment ${payment.id} (${formatUsdFromCents(refundCents)}) from ${label} was refunded. ${detail}`,
+        payment.agentId,
       );
       return;
     }
@@ -201,6 +228,7 @@ async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): 
         keiki,
         payment.conversationId,
         `Dispute opened on payment ${payment.id} (${formatUsdFromCents(payment.amountCents)}) from ${label}.`,
+        payment.agentId,
       );
       return;
     }
@@ -226,12 +254,14 @@ async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): 
           keiki,
           payment.conversationId,
           `Dispute on payment ${payment.id} (${formatUsdFromCents(payment.amountCents)}) from ${label} was won; status restored to ${restoredStatus}.`,
+          payment.agentId,
         );
       } else {
         await safeNotify(
           keiki,
           payment.conversationId,
           `Dispute on payment ${payment.id} (${formatUsdFromCents(payment.amountCents)}) from ${label} closed with status "${dispute.status}".`,
+          payment.agentId,
         );
       }
       return;

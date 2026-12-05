@@ -12,12 +12,18 @@ export interface Member {
   updatedAt: string;
 }
 
+export type ScenarioPool = "fund" | "santa" | "trip";
+
 export type PaymentRequestStatus = "pending" | "completed" | "expired" | "cancelled";
 
 export interface PaymentRequest {
   id: string;
   memberId: string;
   conversationId: string;
+  agentId?: string;
+  pool?: ScenarioPool;
+  person?: string;
+  collect?: boolean;
   amountCents: number;
   stripeCheckoutSessionId: string;
   checkoutUrl: string;
@@ -36,6 +42,10 @@ export interface Payment {
   paymentRequestId?: string;
   memberId: string;
   conversationId: string;
+  agentId?: string;
+  pool?: ScenarioPool;
+  person?: string;
+  collect?: boolean;
   amountCents: number;
   status: PaymentStatus;
   allocationId?: string;
@@ -107,6 +117,10 @@ export interface CreatePaymentRequestInput {
   id?: string;
   memberId: string;
   conversationId: string;
+  agentId?: string;
+  pool?: ScenarioPool;
+  person?: string;
+  collect?: boolean;
   amountCents: number;
   stripeCheckoutSessionId: string;
   checkoutUrl: string;
@@ -121,6 +135,10 @@ export interface CreatePaymentInput {
   paymentRequestId?: string;
   memberId: string;
   conversationId: string;
+  agentId?: string;
+  pool?: ScenarioPool;
+  person?: string;
+  collect?: boolean;
   amountCents: number;
   status?: PaymentStatus;
 }
@@ -152,4 +170,41 @@ export interface CreateHarvestInput {
   valueBeforeMicroUsdc: string;
   valueAfterMicroUsdc: string;
   yieldMicroUsdc: string;
+}
+
+export interface ScenarioExpenseShare {
+  person: string;
+  amountCents: number;
+}
+
+export interface ScenarioExpense {
+  id: string;
+  description: string;
+  paidBy: string;
+  amountCents: number;
+  shares: ScenarioExpenseShare[];
+  createdAt: string;
+}
+
+export interface ScenarioGiftPurchase {
+  id: string;
+  person: string;
+  item: string;
+  amountCents: number;
+  createdAt: string;
+}
+
+export interface ScenarioState {
+  group?: {
+    name: string;
+    members: string[];
+    demoRoster: boolean;
+  };
+  santaPoolCents: number;
+  santa?: {
+    budgetCents: number;
+    assignments: Array<{ giver: string; recipient: string }>;
+  };
+  expenses: ScenarioExpense[];
+  gifts: ScenarioGiftPurchase[];
 }

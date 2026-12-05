@@ -67,23 +67,26 @@ Handled Stripe events:
 
 ### Keiki Tool Routes (`POST /tools/*`)
 
-All `/tools/*` endpoints verify `KEIKI_WEBHOOK_SECRET` (if set) via either `x-keiki-secret` / `Authorization: Bearer <secret>` or HMAC-SHA256 `x-keiki-signature`.
+All `/tools/*` endpoints verify `KEIKI_WEBHOOK_SECRET` (if set) via `x-keiki-secret` / `Authorization: Bearer <secret>`, `x-orchid-api-key` (matching `KEIKI_API_KEY`), or HMAC-SHA256 `x-keiki-signature` (timestamped `x-keiki-timestamp` + `${ts}.${rawBody}` with 5-minute replay window, or raw body).
+
+Pass `ctx.agentId`, `agent_id`, or `x-keiki-agent-id` when sharing one backend across multiple Keiki agents (Group Fund, Group Trip, Secret Santa) so Stripe settlement notices route back to the agent that created the Checkout link.
 
 Request bodies accept either the Keiki webhook envelope:
 ```json
 {
-  "ctx": { "channel": { "userId": "alice", "conversationId": "tg:group1", "userName": "Alice" } },
+  "ctx": { "agentId": "58766042-...", "channel": { "userId": "alice", "conversationId": "tg:group1", "userName": "Alice" } },
   "input": { "amount_cents": 2000 }
 }
 ```
-or flat fields (`sender_id`, `conversation_id`, `display_name`, plus tool arguments) / headers (`x-keiki-sender-id`, `x-keiki-conversation-id`).
+or flat fields (`sender_id`, `conversation_id`, `display_name`, `agent_id`, plus tool arguments) / headers (`x-keiki-sender-id`, `x-keiki-conversation-id`, `x-keiki-agent-id`).
 
 | Route | Input | Purpose |
 | --- | --- | --- |
 | `POST /tools/create_contribution_link` | `{ amount_cents }` | Creates a 24h Stripe Checkout link (`MIN_CONTRIBUTION_CENTS`..`MAX_CONTRIBUTION_CENTS`, default `$1`–`$10,000`) |
 | `POST /tools/update_payment_method` | `{}` | Returns a Stripe Billing Portal URL for the sender |
-| `POST /tools/list_pending_payments` | `{}` | Lists `settled` (unallocated) payments for the conversation |
+| `POST /tools/list_pending_payments` | `{}` | Lists `settled` (unallocated) Group Fund payments for the conversation |
 | `POST /tools/allocate_pending_payments` | `{}` | Mints mock USDC 1:1 (`cents * 10^4` at 6 decimals), deposits into `FundVault`, reconciles pre-deposit yield, credits member principals |
+| `POST /tools/send_payout` | `{ person \| recipient, amount_cents, to_address?, confirmed? }` | Previews (`confirmed: false`) or withdraws USDC from `FundVault.withdraw` and updates member balances |
 | `POST /tools/get_fund_state` | `{ harvest?: boolean }` | Returns pool total, member principals/yields/weights, requester share, and NAV; pass `harvest: true` to harvest onchain first |
 | `POST /tools/harvest_yield` | `{}` | Calls `FundVault.harvest()` and distributes accrued yield pro-rata across members |
 | `POST /tools/get_vault_state` | `{}` | Reads `FundVault` allocations/positions and `YieldDistributor` simulated APRs & pending yield |
@@ -91,6 +94,12 @@ or flat fields (`sender_id`, `conversation_id`, `display_name`, plus tool argume
 | `POST /tools/record_vote` | `{ proposal_id, support }` | Records the authenticated sender's own weighted vote; auto-marks `passed` and notifies Keiki when `yes >= thresholdBps` |
 | `POST /tools/execute_reallocation` | `{ proposal_id }` | Executes a `passed` proposal onchain (`setWeights` + `rebalance`) and reconciles pre-rebalance yield |
 | `POST /tools/set_mock_apy` | `{ symbol \| strategy \| vault, apr_bps }` | Admin-only (`ADMIN_SENDER_IDS`) demo knob calling `YieldDistributor.setApr` |
+| `POST /tools/get_group` | `{ name?, members? }` | Reads or initializes the conversation's roster (shared across Fund, Trip, Secret Santa) |
+| `POST /tools/get_balances` | `{}` | Combined Group Fund balance, Secret Santa pool balance, Group Trip net balances, and payment history |
+| `POST /tools/split_expense` | `{ description, paidBy, amountCents, participants }` | Records an equal cent-accurate split for Group Trip expenses |
+| `POST /tools/draw_secret_santa` | `{ budgetCents }` | Draws private derangement Secret Santa pairings (returns budget and participant count only) |
+| `POST /tools/request_payment` | `{ person, amountCents, pool?, collect?, confirmed? }` | Previews (`confirmed: false`) or creates a Stripe Checkout link for Fund, Group Trip reimbursements, or Secret Santa pool collections (auto-credits Santa pool on Stripe settlement) |
+| `POST /tools/purchase_gift` | `{ person, item, amountCents, confirmed? }` | Previews or records a Secret Santa gift purchase against the settled Santa pool and per-recipient budget |
 
 ### Example `curl` Flow (Mock Mode)
 
