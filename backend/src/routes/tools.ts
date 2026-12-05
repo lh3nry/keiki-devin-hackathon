@@ -5,8 +5,11 @@ import type { Database, ProposalStatus } from "../db/index.js";
 import {
   applyExplicitHarvest,
   centsToMicroUsdc,
+  chargeRebalanceCost,
+  creditDeposit,
   formatUsdFromCents,
   formatUsdFromMicroUsdc,
+  memberSwapCostMicroUsdc,
   memberTotalMicroUsdc,
   memberWeightBps,
   reconcilePreOpHarvest,
@@ -309,16 +312,12 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         ctx.conversationId,
       );
 
-      // Credit each member's principal 1:1
-      for (const payment of pending) {
-        const member = await db.getMemberById(payment.memberId);
-        if (!member) continue;
-        const nextPrincipal =
-          BigInt(member.principalMicroUsdc) + centsToMicroUsdc(payment.amountCents);
-        await db.updateMember(member.id, {
-          principalMicroUsdc: nextPrincipal.toString(),
-        });
-      }
+      const { addedMicroUsdc, swapCostMicroUsdc } = await creditDeposit(
+        db,
+        pending,
+        valueBefore,
+        BigInt(chainRes.valueAfterMicroUsdc),
+      );
 
       await db.setLastOnchainNav(chainRes.valueAfterMicroUsdc);
 
@@ -344,6 +343,9 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         total_amount_cents: totalAmountCents,
         total_amount_usd: formatUsdFromCents(totalAmountCents),
         minted_micro_usdc: totalMintMicroUsdc.toString(),
+        credited_micro_usdc: addedMicroUsdc.toString(),
+        credited_usd: formatUsdFromMicroUsdc(addedMicroUsdc),
+        swap_cost_micro_usdc: swapCostMicroUsdc.toString(),
         pre_deposit_yield_micro_usdc: harvestedYield.toString(),
         pre_deposit_yield_usd: formatUsdFromMicroUsdc(harvestedYield),
         tx_hash: chainRes.txHash,
@@ -358,6 +360,7 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
           display_name: m.displayName,
           principal_usd: formatUsdFromMicroUsdc(BigInt(m.principalMicroUsdc)),
           accrued_yield_usd: formatUsdFromMicroUsdc(BigInt(m.accruedYieldMicroUsdc)),
+          swap_cost_micro_usdc: memberSwapCostMicroUsdc(m).toString(),
           total_usd: formatUsdFromMicroUsdc(memberTotalMicroUsdc(m)),
           weight_bps: memberWeightBps(m, updatedMembers),
         })),
@@ -412,6 +415,7 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
           principal_usd: formatUsdFromMicroUsdc(BigInt(m.principalMicroUsdc)),
           accrued_yield_micro_usdc: m.accruedYieldMicroUsdc,
           accrued_yield_usd: formatUsdFromMicroUsdc(BigInt(m.accruedYieldMicroUsdc)),
+          swap_cost_micro_usdc: memberSwapCostMicroUsdc(m).toString(),
           total_micro_usdc: total.toString(),
           total_usd: formatUsdFromMicroUsdc(total),
           weight_bps: weightBps,
@@ -661,6 +665,12 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
       const valueBefore = BigInt(chainRes.valueBeforeMicroUsdc);
 
       await reconcilePreOpHarvest(db, valueBefore, chainRes.txHash, ctx.conversationId);
+      const { swapCostMicroUsdc } = await chargeRebalanceCost(
+        db,
+        valueBefore,
+        BigInt(chainRes.valueAfterMicroUsdc),
+        ctx.conversationId,
+      );
       await db.setLastOnchainNav(chainRes.valueAfterMicroUsdc);
 
       const updated = await db.updateProposal(proposal.id, {
@@ -676,6 +686,7 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         explorer_url: `${config.explorerTxBaseUrl}${chainRes.txHash}`,
         value_before_micro_usdc: chainRes.valueBeforeMicroUsdc,
         value_after_micro_usdc: chainRes.valueAfterMicroUsdc,
+        swap_cost_micro_usdc: swapCostMicroUsdc.toString(),
       });
     }),
   );

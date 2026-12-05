@@ -33,7 +33,7 @@ export interface Database {
   updateMember(
     id: string,
     patch: Partial<
-      Pick<Member, "displayName" | "stripeCustomerId" | "principalMicroUsdc" | "accruedYieldMicroUsdc">
+      Pick<Member, "displayName" | "stripeCustomerId" | "principalMicroUsdc" | "accruedYieldMicroUsdc" | "swapCostMicroUsdc">
     >,
   ): Promise<Member>;
   listMembers(conversationId?: string): Promise<Member[]>;
