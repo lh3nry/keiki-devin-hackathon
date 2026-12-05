@@ -44,7 +44,7 @@ function makeConfig(dbFilePath: string, overrides: Partial<AppConfig> = {}): App
     stripeCancelUrl: "http://localhost:3000/stripe/cancel",
     minContributionCents: 100,
     maxContributionCents: 50_000,
-    keikiApiBaseUrl: "https://api.onkeiki.com",
+    keikiApiBaseUrl: "https://onkeiki.com",
     adminSenderIds: new Set(["admin_1"]),
     senderAliases: {},
     scenarioGroups: {},

@@ -39,6 +39,8 @@ export interface AppConfig {
   keikiAgentId?: string;
   keikiWebhookSecret?: string;
   keikiEventsSecret?: string;
+  /** Log incoming /tools requests (secrets redacted). On unless LOG_TOOL_REQUESTS=false. */
+  logToolRequests?: boolean;
   adminSenderIds: Set<string>;
   /** Maps another identity of a sender (e.g. Apple ID email over SMS) to their group sender id. */
   senderAliases: Record<string, string>;
@@ -169,11 +171,12 @@ export function loadConfig(): AppConfig {
     stripeCancelUrl: process.env.STRIPE_CANCEL_URL || `${publicBaseUrl}/stripe/cancel`,
     minContributionCents: Number(process.env.MIN_CONTRIBUTION_CENTS ?? 100),
     maxContributionCents: Number(process.env.MAX_CONTRIBUTION_CENTS ?? 1_000_000),
-    keikiApiBaseUrl: (process.env.KEIKI_API_BASE_URL ?? "https://api.onkeiki.com").replace(/\/+$/, ""),
+    keikiApiBaseUrl: (process.env.KEIKI_API_BASE_URL || "https://onkeiki.com").replace(/\/+$/, ""),
     keikiApiKey: process.env.KEIKI_API_KEY || undefined,
     keikiAgentId: process.env.KEIKI_AGENT_ID || undefined,
     keikiWebhookSecret: process.env.KEIKI_WEBHOOK_SECRET || undefined,
     keikiEventsSecret: process.env.KEIKI_EVENTS_SECRET || undefined,
+    logToolRequests: process.env.LOG_TOOL_REQUESTS !== "false",
     adminSenderIds,
     senderAliases: JSON.parse(process.env.KEIKI_SENDER_ALIASES || "{}") as Record<string, string>,
     scenarioGroups: JSON.parse(process.env.KEIKI_SCENARIO_GROUPS || "{}") as Record<string, string>,

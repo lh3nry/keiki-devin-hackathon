@@ -161,6 +161,20 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
   const { config, db, chain, stripe, keiki } = deps;
   const lastRelayAt = new Map<string, number>();
 
+  // Temporary: shows which identity headers/body fields Keiki sends. Secrets are redacted.
+  if (config.logToolRequests) {
+    router.use((req, _res, next) => {
+      const headers = Object.fromEntries(
+        Object.entries(req.headers).map(([k, v]) => [
+          k,
+          /^(authorization|x-keiki-secret|cookie)$/i.test(k) ? "<redacted>" : v,
+        ]),
+      );
+      console.log(`[tools] ${req.method} ${req.path} headers=${JSON.stringify(headers)} body=${JSON.stringify(req.body)}`);
+      next();
+    });
+  }
+
   // Verify Keiki webhook secret/signature on all /tools/* routes
   router.use((req, res, next) => {
     if (!keiki.verifyToolRequest(req)) {

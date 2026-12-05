@@ -6,7 +6,7 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { createApp } from "../src/app.js";
 import { JsonFileDatabase } from "../src/db/index.js";
-import { chargeRebalanceCost, creditDeposit, memberTotalMicroUsdc } from "../src/services/accounting.js";
+import { applyExplicitHarvest, chargeRebalanceCost, creditDeposit, memberTotalMicroUsdc } from "../src/services/accounting.js";
 import { ChainTxError, MockChainClient, ViemChainClient, type ChainMutationResult } from "../src/services/chain.js";
 import type { AppConfig } from "../src/services/config.js";
 import type { KeikiService } from "../src/services/keiki.js";
@@ -49,7 +49,7 @@ function makeConfig(dbFilePath: string): AppConfig {
     stripeCancelUrl: "http://localhost:3000/stripe/cancel",
     minContributionCents: 100,
     maxContributionCents: 50_000,
-    keikiApiBaseUrl: "https://api.onkeiki.com",
+    keikiApiBaseUrl: "https://onkeiki.com",
     adminSenderIds: new Set(),
     senderAliases: {},
     scenarioGroups: {},
@@ -261,6 +261,64 @@ describe("Swap cost accounting", () => {
       const total = members.reduce((acc, m) => acc + memberTotalMicroUsdc(m), 0n);
       assert.equal(total, 39_984_000n);
     } finally {
+      await db.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Explicit harvest after an outside harvest", () => {
+  it("books yield that YieldDistributor.setApr harvested before FundVault.harvest()", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "gf-outside-harvest-"));
+    const db = new JsonFileDatabase(path.join(tmpDir, "db.json"));
+    await db.init();
+    try {
+      const a = await db.upsertMember({ keikiSenderId: "a", conversationId: "c" });
+      await db.updateMember(a.id, { principalMicroUsdc: "100000000" });
+      await db.setLastOnchainNav("100000000");
+
+      // setApr harvested $2 into the vaults directly; FundVault.harvest() then finds nothing new
+      const res = await applyExplicitHarvest(db, 102_000_000n, 102_000_000n, "0xh", "c");
+
+      assert.equal(res.yieldMicroUsdc, 2_000_000n);
+      assert.equal((await db.getMemberById(a.id))!.accruedYieldMicroUsdc, "2000000");
+      assert.equal(await db.getLastOnchainNav(), "102000000");
+    } finally {
+      await db.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("OpenAPI spec for Keiki import", () => {
+  it("serves get_vault_state without auth, pointing at PUBLIC_BASE_URL", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "gf-openapi-"));
+    const dbPath = path.join(tmpDir, "db.json");
+    const db = new JsonFileDatabase(dbPath);
+    await db.init();
+    const app = createApp({
+      config: { ...makeConfig(dbPath), publicBaseUrl: "https://fund.example" },
+      db,
+      chain: new MockChainClient(),
+      stripe: new MockStripeService(),
+      keiki: new SilentKeiki(),
+    });
+    const server = app.listen(0);
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    const addr = server.address() as { port: number };
+    try {
+      const res = await fetch(`http://127.0.0.1:${addr.port}/openapi.json`);
+      assert.equal(res.status, 200);
+      const spec = (await res.json()) as any;
+      assert.equal(spec.servers[0].url, "https://fund.example");
+      assert.equal(spec.paths["/tools/get_vault_state"].post.operationId, "get_vault_state");
+      assert.equal(Object.keys(spec.paths).length, 10);
+      assert.ok(!spec.paths["/tools/set_mock_apy"]);
+      const vote = spec.paths["/tools/record_vote"].post.requestBody.content["application/json"].schema;
+      assert.deepEqual(vote.required, ["proposal_id", "support", "sender_id"]);
+      assert.equal(spec.components.securitySchemes.keikiSecret.name, "x-keiki-secret");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
       await db.close();
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

@@ -81,7 +81,7 @@ function makeTestConfig(dbFilePath: string): AppConfig {
     stripeCancelUrl: "https://example.com/cancel",
     minContributionCents: 100,
     maxContributionCents: 1_000_000,
-    keikiApiBaseUrl: "https://api.onkeiki.com",
+    keikiApiBaseUrl: "https://onkeiki.com",
     adminSenderIds: new Set(["admin_1"]),
     senderAliases: { "henry@example.com": "+15550001111" },
     keikiEventsSecret: "whsec_test",

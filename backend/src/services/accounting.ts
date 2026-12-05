@@ -193,8 +193,9 @@ export async function reconcilePreOpHarvest(
 }
 
 /**
- * Applies an explicit `FundVault.harvest()` result: distributes `valueAfter - valueBefore`
- * pro-rata across members and advances the `lastOnchainNav` watermark.
+ * Applies an explicit `FundVault.harvest()` result: distributes `valueAfter - lastOnchainNav`
+ * pro-rata across members and advances the watermark. Measuring from the watermark rather than the
+ * event's `valueBefore` also books yield harvested outside FundVault (e.g. `YieldDistributor.setApr`).
  */
 export async function applyExplicitHarvest(
   db: Database,
@@ -203,9 +204,11 @@ export async function applyExplicitHarvest(
   txHash?: string,
   conversationId?: string,
 ): Promise<{ yieldMicroUsdc: bigint }> {
+  const lastNavRaw = await db.getLastOnchainNav();
+  const baseline = lastNavRaw === null ? valueBeforeMicroUsdc : BigInt(lastNavRaw);
   const result = await distributeHarvestYield(
     db,
-    valueBeforeMicroUsdc,
+    baseline,
     valueAfterMicroUsdc,
     txHash,
     conversationId,
