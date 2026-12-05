@@ -30,6 +30,8 @@ export interface ToolsRouterDeps {
   keiki: KeikiService;
 }
 
+const E164 = /^\+[1-9]\d{7,14}$/;
+
 class HttpError extends Error {
   constructor(
     public readonly status: number,
@@ -218,15 +220,42 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         status: "pending",
       });
 
+      const payUrl = `${config.publicBaseUrl}/pay/${record.id}`;
+      const amountUsd = formatUsdFromCents(record.amountCents);
+
+      // Deliver through the member's own 1:1 chat via a Keiki notice, so the URL never reaches a group reply.
+      if (E164.test(ctx.senderId) && keiki.isConfigured) {
+        let outcome: string | undefined;
+        try {
+          const result = await keiki.notifyAgent(
+            ctx.senderId,
+            `Private payment link for this member: ${payUrl} (${amountUsd}, Stripe test mode). They asked for it in the group. Send them this link now in this chat, saying it is a test-mode contribution link.`,
+          );
+          outcome = result.delivered ? result.outcome ?? "ran" : undefined;
+        } catch (err) {
+          console.warn("[keiki] private link notice failed:", (err as Error).message);
+        }
+        if (outcome && outcome !== "unavailable") {
+          res.json({
+            sent_privately: true,
+            message: `The ${amountUsd} payment link was sent to them in their private chat with you. Do not post any link here; just say you've sent it to them privately.`,
+            request_id: record.id,
+            amount_cents: record.amountCents,
+            amount_usd: amountUsd,
+          });
+          return;
+        }
+      }
+
       res.json({
         // Short link on our domain that redirects to Stripe; the raw Checkout URL is ~500 chars.
-        url: `${config.publicBaseUrl}/pay/${record.id}`,
+        url: payUrl,
         delivery:
           "Send url ONLY with send_direct_message to the person who asked. Never post url in the group. In the group, say only that you sent them a link.",
         request_id: record.id,
         checkout_session_id: record.stripeCheckoutSessionId,
         amount_cents: record.amountCents,
-        amount_usd: formatUsdFromCents(record.amountCents),
+        amount_usd: amountUsd,
       });
     }),
   );
