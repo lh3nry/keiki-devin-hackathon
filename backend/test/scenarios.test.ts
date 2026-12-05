@@ -450,4 +450,171 @@ describe("Multi-scenario payment integration (Fund, Trip, Secret Santa)", () => 
       await fs.rm(authTmp, { recursive: true, force: true });
     }
   });
+
+  it("fails closed without KEIKI_WEBHOOK_SECRET in production or live chain mode", async () => {
+    const prodTmp = await fs.mkdtemp(path.join(os.tmpdir(), "keiki-auth-prod-"));
+    const dbPath = path.join(prodTmp, "db.json");
+    const config = makeConfig(dbPath, {
+      nodeEnv: "production",
+      chainMode: "live",
+      keikiWebhookSecret: undefined,
+      keikiApiKey: undefined,
+    });
+    const prodDb = new JsonFileDatabase(dbPath);
+    await prodDb.init();
+    const prodApp = createApp({
+      config,
+      db: prodDb,
+      chain: new MockChainClient(),
+      stripe: new MockStripeService(),
+      keiki: new HttpKeikiService(config),
+    });
+    const started = await startServer(prodApp);
+
+    try {
+      const res = await fetch(`${started.baseUrl}/tools/send_payout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversation_id: "c", person: "Alice", amount_cents: 100 }),
+      });
+      assert.equal(res.status, 401);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        started.server.close((err) => (err ? reject(err) : resolve())),
+      );
+      await prodDb.close();
+      await fs.rm(prodTmp, { recursive: true, force: true });
+    }
+  });
+
+  it("credits the target payer on fund request_payment, debits refunded Santa pool, and serializes concurrent payouts", async () => {
+    // 1. Alice requests a fund payment from Bob -> Bob gets the principal, not Alice
+    const fundConv = "chat-fund-payer-1";
+    const reqPay = await postJson("/tools/request_payment", {
+      conversation_id: fundConv,
+      sender_id: "alice-sender",
+      sender_name: "Alice",
+      person: "Bob",
+      amountCents: 5000,
+      pool: "fund",
+      confirmed: true,
+    });
+    assert.equal(reqPay.status, 200);
+
+    await postJson(
+      "/stripe/webhook",
+      {
+        id: "evt_bob_fund_1",
+        type: "checkout.session.completed",
+        data: {
+          object: {
+            id: reqPay.json.checkout_session_id,
+            amount_total: 5000,
+            payment_status: "paid",
+            payment_intent: "pi_bob_fund_1",
+            metadata: {
+              request_id: reqPay.json.request_id,
+              conversation_id: fundConv,
+              pool: "fund",
+              person: "Bob",
+            },
+          },
+        },
+      },
+      { "stripe-signature": "mock" },
+    );
+
+    const alloc = await postJson("/tools/allocate_pending_payments", { conversation_id: fundConv });
+    assert.equal(alloc.status, 200);
+
+    const state = await postJson("/tools/get_fund_state", { conversation_id: fundConv });
+    const members = state.json.members as Array<{ display_name?: string; principal_micro_usdc: string }>;
+    assert.equal(members.length, 1);
+    assert.equal(members[0]?.display_name, "Bob");
+    assert.equal(members[0]?.principal_micro_usdc, "50000000");
+
+    // 2. Two overlapping $40 payouts against $50 balance -> one succeeds, one fails with 400
+    const [p1, p2] = await Promise.all([
+      postJson("/tools/send_payout", {
+        conversation_id: fundConv,
+        person: "Bob",
+        amount_cents: 4000,
+        confirmed: true,
+      }),
+      postJson("/tools/send_payout", {
+        conversation_id: fundConv,
+        person: "Bob",
+        amount_cents: 4000,
+        confirmed: true,
+      }),
+    ]);
+    const statuses = [p1.status, p2.status].sort();
+    assert.deepEqual(statuses, [200, 400]);
+
+    // 3. Refunding a Santa collection debits santaPoolCents so gifts cannot spend refunded money
+    const santaConv = "chat-santa-refund-1";
+    await postJson("/tools/get_group", {
+      conversation_id: santaConv,
+      name: "Refund Santa",
+      members: ["Alex", "Jordan", "Sam"],
+    });
+    await postJson("/tools/draw_secret_santa", { conversation_id: santaConv, budgetCents: 3000 });
+    const santaReq = await postJson("/tools/request_payment", {
+      conversation_id: santaConv,
+      person: "Alex",
+      amountCents: 2500,
+      pool: "santa",
+      collect: true,
+      confirmed: true,
+    });
+    await postJson(
+      "/stripe/webhook",
+      {
+        id: "evt_santa_paid_ref",
+        type: "checkout.session.completed",
+        data: {
+          object: {
+            id: santaReq.json.checkout_session_id,
+            amount_total: 2500,
+            payment_status: "paid",
+            payment_intent: "pi_santa_ref_1",
+            metadata: {
+              request_id: santaReq.json.request_id,
+              conversation_id: santaConv,
+              pool: "santa",
+              person: "Alex",
+              collect: "true",
+            },
+          },
+        },
+      },
+      { "stripe-signature": "mock" },
+    );
+
+    const refWh = await postJson(
+      "/stripe/webhook",
+      {
+        id: "evt_santa_refunded_1",
+        type: "charge.refunded",
+        data: {
+          object: {
+            id: "ch_santa_ref_1",
+            payment_intent: "pi_santa_ref_1",
+            amount_refunded: 2500,
+          },
+        },
+      },
+      { "stripe-signature": "mock" },
+    );
+    assert.equal(refWh.status, 200);
+
+    const giftAttempt = await postJson("/tools/purchase_gift", {
+      conversation_id: santaConv,
+      person: "Jordan",
+      item: "Mug",
+      amountCents: 1000,
+      confirmed: true,
+    });
+    assert.equal(giftAttempt.status, 400);
+  });
 });
