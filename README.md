@@ -2,8 +2,8 @@
 
 One Eve agent for simulating group funds, trip expenses, and Secret Santa. No money
 moves, no payment requests go out, and no orders are placed. Each conversation has
-its own in-memory ledger; a process restart clears it. Use only made-up names and
-amounts.
+its own mock ledger stored in Eve's workflow session state. Use only made-up names
+and amounts.
 
 ## Run locally
 

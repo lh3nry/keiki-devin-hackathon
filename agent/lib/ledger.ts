@@ -1,4 +1,5 @@
 import { randomInt } from "node:crypto";
+import { defineState } from "eve/context";
 
 export const pools = ["fund", "santa"] as const;
 export type Pool = (typeof pools)[number];
@@ -12,29 +13,41 @@ export type Confirmation = { confirmed: boolean; turn: string; reply: string };
 
 const defaultMembers = ["Alex", "Jordan", "Sam", "Taylor"];
 
-export class MockLedger {
-  private group?: { name: string; members: string[] };
-  private cash = { fund: 0, santa: 0 };
-  private payments: Payment[] = [];
-  private pending?: { payment: Payment; turn: string };
-  private santa?: { budgetCents: number; assignments: { giver: string; recipient: string }[] };
-  private expenses: {
+type LedgerState = {
+  group?: { name: string; members: string[] };
+  cash: Record<Pool, number>;
+  payments: Payment[];
+  pending?: { payment: Payment; turn: string };
+  santa?: { budgetCents: number; assignments: { giver: string; recipient: string }[] };
+  expenses: {
     description: string;
     paidBy: string;
     amountCents: number;
     shares: { person: string; amountCents: number }[];
-  }[] = [];
+  }[];
+};
+
+function initialLedger(): LedgerState {
+  return { cash: { fund: 0, santa: 0 }, payments: [], expenses: [] };
+}
+
+export class MockLedger {
+  private readonly state: LedgerState;
+
+  constructor(state: LedgerState = initialLedger()) {
+    this.state = state;
+  }
 
   getGroup(name?: string, members?: string[]) {
-    if (!this.group) {
+    if (!this.state.group) {
       const roster = (members ?? defaultMembers).map((person) => person.trim());
       if (roster.length < 2 || roster.some((person) => !person) ||
         new Set(roster.map((person) => person.toLowerCase())).size !== roster.length) {
         throw new Error("Provide at least two distinct group members.");
       }
-      this.group = { name: name ?? "Demo Group", members: roster };
+      this.state.group = { name: name ?? "Demo Group", members: roster };
     }
-    return { ...this.group, members: [...this.group.members], currency: "USD", mock: true };
+    return { ...this.state.group, members: [...this.state.group.members], currency: "USD", mock: true };
   }
 
   private member(person: string) {
@@ -53,7 +66,7 @@ export class MockLedger {
 
   getBalances() {
     const tripNet = new Map(this.getGroup().members.map((person) => [person, 0]));
-    for (const expense of this.expenses) {
+    for (const expense of this.state.expenses) {
       tripNet.set(expense.paidBy, tripNet.get(expense.paidBy)! + expense.amountCents);
       for (const share of expense.shares) {
         tripNet.set(share.person, tripNet.get(share.person)! - share.amountCents);
@@ -61,9 +74,9 @@ export class MockLedger {
     }
     return {
       mock: true,
-      balanceCents: { ...this.cash },
+      balanceCents: { ...this.state.cash },
       tripNet: Array.from(tripNet, ([person, amountCents]) => ({ person, amountCents })),
-      payments: this.payments.map((payment) => ({ ...payment })),
+      payments: this.state.payments.map((payment) => ({ ...payment })),
     };
   }
 
@@ -80,17 +93,17 @@ export class MockLedger {
       person,
       amountCents: base + Number(i < remainder),
     }));
-    this.expenses.push({ description, paidBy: payer, amountCents, shares });
+    this.state.expenses.push({ description, paidBy: payer, amountCents, shares });
     return { mock: true, description, paidBy: payer, amountCents, shares: shares.map((share) => ({ ...share })) };
   }
 
   drawSecretSanta(budgetCents: number) {
     this.validateAmount(budgetCents);
-    if (this.santa) {
-      if (budgetCents !== this.santa.budgetCents) {
+    if (this.state.santa) {
+      if (budgetCents !== this.state.santa.budgetCents) {
         throw new Error("Secret Santa already has a draw and budget in this thread.");
       }
-      return structuredClone(this.santa);
+      return structuredClone(this.state.santa);
     }
     const givers = this.getGroup().members;
     const recipients = [...givers];
@@ -100,62 +113,63 @@ export class MockLedger {
         [recipients[i], recipients[j]] = [recipients[j], recipients[i]];
       }
     } while (givers.some((giver, i) => giver === recipients[i]));
-    this.santa = { budgetCents, assignments: givers.map((giver, i) => ({ giver, recipient: recipients[i] })) };
-    return structuredClone(this.santa);
+    this.state.santa = { budgetCents, assignments: givers.map((giver, i) => ({ giver, recipient: recipients[i] })) };
+    return structuredClone(this.state.santa);
   }
 
   payment(payment: Payment, { confirmed, turn, reply }: Confirmation) {
     this.validateAmount(payment.amountCents);
     const action = { ...payment, person: this.member(payment.person) };
     const { person, amountCents } = action;
-    if (action.kind === "payout" && amountCents > this.cash.fund) {
+    if (action.kind === "payout" && amountCents > this.state.cash.fund) {
       throw new Error("Not enough money in the mock group fund.");
     }
     if (action.kind === "gift") {
-      if (!this.santa) throw new Error("Draw Secret Santa assignments and set a budget first.");
-      const spent = this.payments
+      if (!this.state.santa) throw new Error("Draw Secret Santa assignments and set a budget first.");
+      const spent = this.state.payments
         .filter((entry) => entry.kind === "gift" && entry.person === person)
         .reduce((total, entry) => total + entry.amountCents, 0);
-      if (amountCents > this.santa.budgetCents - spent) {
+      if (amountCents > this.state.santa.budgetCents - spent) {
         throw new Error("That would exceed the Secret Santa budget for this recipient.");
       }
-      if (amountCents > this.cash.santa) throw new Error("Not enough money in the mock Secret Santa pool.");
+      if (amountCents > this.state.cash.santa) throw new Error("Not enough money in the mock Secret Santa pool.");
     }
 
     if (confirmed !== true) {
-      this.pending = { payment: action, turn };
+      this.state.pending = { payment: action, turn };
       return { mock: true, status: "confirmation_required", action, replyToConfirm: "CONFIRM" };
     }
-    if (!this.pending || this.pending.turn === turn ||
+    if (!this.state.pending || this.state.pending.turn === turn ||
       !/^(?:confirm|yes)[.!]?$/i.test(reply.trim()) ||
-      JSON.stringify(this.pending.payment) !== JSON.stringify(action)) {
+      JSON.stringify(this.state.pending.payment) !== JSON.stringify(action)) {
       throw new Error("First preview this exact action, then wait for a separate confirmation in the thread.");
     }
 
-    this.pending = undefined;
+    delete this.state.pending;
     switch (action.kind) {
       case "contribution":
-        this.cash[action.pool] += amountCents;
+        this.state.cash[action.pool] += amountCents;
         break;
       case "payout":
-        this.cash.fund -= amountCents;
+        this.state.cash.fund -= amountCents;
         break;
       case "gift":
-        this.cash.santa -= amountCents;
+        this.state.cash.santa -= amountCents;
         break;
     }
-    this.payments.push(action);
+    this.state.payments.push(action);
     return { mock: true, status: "recorded", action: { ...action } };
   }
 }
 
-const ledgers = new Map<string, MockLedger>();
+const ledgerState = defineState("group-payments.ledger", initialLedger);
 
-export function ledgerFor(sessionId: string) {
-  let ledger = ledgers.get(sessionId);
-  if (!ledger) {
-    ledger = new MockLedger();
-    ledgers.set(sessionId, ledger);
-  }
-  return ledger;
+export function withLedger<T>(operation: (ledger: MockLedger) => T): T {
+  let result!: T;
+  ledgerState.update((current) => {
+    const next = structuredClone(current);
+    result = operation(new MockLedger(next));
+    return next;
+  });
+  return result;
 }

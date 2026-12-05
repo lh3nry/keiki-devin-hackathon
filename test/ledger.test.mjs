@@ -1,12 +1,33 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { MockLedger } from "../agent/lib/ledger.ts";
-import recordContribution from "../agent/tools/record_contribution.ts";
-import requestPayment from "../agent/tools/request_payment.ts";
-import sendPayout from "../agent/tools/send_payout.ts";
-import purchaseGift from "../agent/tools/purchase_gift.ts";
-import getBalances from "../agent/tools/get_balances.ts";
-import drawSecretSanta from "../agent/tools/draw_secret_santa.ts";
+import recordContributionTool from "../agent/tools/record_contribution.ts";
+import requestPaymentTool from "../agent/tools/request_payment.ts";
+import sendPayoutTool from "../agent/tools/send_payout.ts";
+import purchaseGiftTool from "../agent/tools/purchase_gift.ts";
+import getBalancesTool from "../agent/tools/get_balances.ts";
+import drawSecretSantaTool from "../agent/tools/draw_secret_santa.ts";
+
+const eveContext = import.meta.resolve("eve/context");
+const { ContextContainer, contextStorage } = await import(new URL("../../context/container.js", eveContext));
+const { deserializeContext, serializeContext } = await import(new URL("../../context/serialize.js", eveContext));
+const sessions = new Map();
+
+function inSession(tool) {
+  return {
+    execute(input, ctx) {
+      if (!sessions.has(ctx.session.id)) sessions.set(ctx.session.id, new ContextContainer());
+      return contextStorage.run(sessions.get(ctx.session.id), () => tool.execute(input, ctx));
+    },
+  };
+}
+
+const recordContribution = inSession(recordContributionTool);
+const requestPayment = inSession(requestPaymentTool);
+const sendPayout = inSession(sendPayoutTool);
+const purchaseGift = inSession(purchaseGiftTool);
+const getBalances = inSession(getBalancesTool);
+const drawSecretSanta = inSession(drawSecretSantaTool);
 
 function context(id, turn, reply, role = "user") {
   return { session: { id, turn: { id: turn } }, messages: [{ role, content: reply }] };
@@ -53,6 +74,20 @@ test("payment requests and gift purchases wait for confirmation and use the Sant
   assert.equal(purchaseGift.execute({ ...gift, confirmed: true }, confirmGift).status, "recorded");
   assert.deepEqual(getBalances.execute({}, start).balanceCents, { fund: 0, santa: 500 });
   assert.throws(() => purchaseGift.execute({ ...gift, confirmed: false }, confirmGift), /budget/);
+});
+
+test("a pending payment can be confirmed after Eve restores the session checkpoint", async () => {
+  const session = "checkpointed";
+  const payment = { person: "Alex", amountCents: 3000, pool: "fund" };
+  const first = context(session, "1", "Record $30");
+  const second = context(session, "2", "CONFIRM");
+  assert.equal(recordContribution.execute({ ...payment, confirmed: false }, first).status, "confirmation_required");
+
+  const checkpoint = JSON.stringify(serializeContext(sessions.get(session)));
+  sessions.set(session, await deserializeContext(JSON.parse(checkpoint)));
+
+  assert.equal(recordContribution.execute({ ...payment, confirmed: true }, second).status, "recorded");
+  assert.equal(getBalances.execute({}, second).balanceCents.fund, 3000);
 });
 
 test("trip splits preserve the total in cents and compute net balances without moving cash", () => {
