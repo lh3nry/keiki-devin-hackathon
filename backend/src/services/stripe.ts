@@ -10,6 +10,7 @@ export interface CheckoutSessionResult {
 
 export interface StripeService {
   readonly isConfigured: boolean;
+  readonly mode: "live" | "mock";
   ensureCustomer(member: Member): Promise<string>;
   createContributionCheckout(params: {
     member: Member;
@@ -21,6 +22,7 @@ export interface StripeService {
 }
 
 export class LiveStripeService implements StripeService {
+  readonly mode = "live" as const;
   private readonly stripe?: Stripe;
   private readonly webhookSecret?: string;
   private readonly successUrl: string;
@@ -28,6 +30,11 @@ export class LiveStripeService implements StripeService {
 
   constructor(config: AppConfig) {
     if (config.stripeSecretKey) {
+      if (config.stripeSecretKey.startsWith("sk_live_")) {
+        throw new Error(
+          "Live Stripe keys (sk_live_*) are blocked. This service only supports Stripe test mode (sk_test_*).",
+        );
+      }
       this.stripe = new Stripe(config.stripeSecretKey);
     }
     this.webhookSecret = config.stripeWebhookSecret;
@@ -123,4 +130,47 @@ export class LiveStripeService implements StripeService {
     }
     return stripe.webhooks.constructEvent(rawBody, signature, this.webhookSecret);
   }
+}
+
+/**
+ * In-memory mock Stripe service for local dev without Stripe API keys (`STRIPE_MODE=mock`).
+ */
+export class MockStripeService implements StripeService {
+  readonly isConfigured = true;
+  readonly mode = "mock" as const;
+  private counter = 0;
+
+  async ensureCustomer(member: Member): Promise<string> {
+    return member.stripeCustomerId ?? `cus_mock_${member.id}`;
+  }
+
+  async createContributionCheckout(params: {
+    member: Member;
+    amountCents: number;
+    requestId: string;
+  }): Promise<CheckoutSessionResult> {
+    this.counter += 1;
+    const sessionId = `cs_mock_${this.counter}`;
+    const customerId = await this.ensureCustomer(params.member);
+    return {
+      sessionId,
+      url: `https://checkout.stripe.com/mock/${sessionId}`,
+      customerId,
+    };
+  }
+
+  async createPortalSession(customerId: string): Promise<{ url: string }> {
+    return { url: `https://billing.stripe.com/mock/${customerId}` };
+  }
+
+  constructWebhookEvent(rawBody: Buffer, _signature: string): Stripe.Event {
+    return JSON.parse(rawBody.toString("utf8")) as Stripe.Event;
+  }
+}
+
+export function createStripeService(config: AppConfig): StripeService {
+  if (config.stripeMode === "mock") {
+    return new MockStripeService();
+  }
+  return new LiveStripeService(config);
 }

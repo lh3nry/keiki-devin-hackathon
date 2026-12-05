@@ -3,7 +3,7 @@ import { createDatabase } from "./db/index.js";
 import { createChainClient } from "./services/chain.js";
 import { loadConfig } from "./services/config.js";
 import { HttpKeikiService } from "./services/keiki.js";
-import { LiveStripeService } from "./services/stripe.js";
+import { createStripeService } from "./services/stripe.js";
 
 async function main() {
   const config = loadConfig();
@@ -14,7 +14,7 @@ async function main() {
   await db.init();
 
   const chain = createChainClient(config);
-  const stripe = new LiveStripeService(config);
+  const stripe = createStripeService(config);
   const keiki = new HttpKeikiService(config);
 
   const app = createApp({ config, db, chain, stripe, keiki });

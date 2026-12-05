@@ -379,6 +379,7 @@ export class MockChainClient implements ChainClient {
   private totalValue = 0n;
   private txCounter = 0;
   private pendingYieldBonus = 0n;
+  private swapFeeBps = 0;
   private strategies: StrategyPosition[] = [
     {
       symbol: "USDC",
@@ -441,6 +442,11 @@ export class MockChainClient implements ChainClient {
     this.pendingYieldBonus += microUsdc;
   }
 
+  /** Test helper to simulate Curve StableSwap-NG swap fee on deposit (e.g. 4 bps = 0.04%). */
+  setSwapFeeBps(bps: number): void {
+    this.swapFeeBps = bps;
+  }
+
   async getVaultState(): Promise<VaultState> {
     this.syncPositions();
     return {
@@ -454,7 +460,8 @@ export class MockChainClient implements ChainClient {
   async mintAndDeposit(amountMicroUsdc: bigint): Promise<ChainMutationResult> {
     const valueBefore = this.totalValue + this.pendingYieldBonus;
     this.pendingYieldBonus = 0n;
-    this.totalValue = valueBefore + amountMicroUsdc;
+    const fee = (amountMicroUsdc * BigInt(this.swapFeeBps)) / 10_000n;
+    this.totalValue = valueBefore + amountMicroUsdc - fee;
     this.syncPositions();
     return {
       txHash: this.nextTxHash(),

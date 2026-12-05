@@ -71,10 +71,12 @@ export interface Database {
   upsertVote(proposalId: string, memberId: string, support: boolean): Promise<Vote>;
   listVotesForProposal(proposalId: string): Promise<Vote[]>;
 
-  // Harvests
+  // Harvests & Onchain NAV watermark
   recordHarvest(input: CreateHarvestInput): Promise<HarvestRecord>;
   getLatestHarvest(): Promise<HarvestRecord | null>;
   listHarvests(): Promise<HarvestRecord[]>;
+  getLastOnchainNav(): Promise<string | null>;
+  setLastOnchainNav(valueMicroUsdc: string): Promise<void>;
 
   // Stripe webhook idempotency
   hasProcessedStripeEvent(eventId: string): Promise<boolean>;

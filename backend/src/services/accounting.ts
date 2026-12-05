@@ -89,6 +89,70 @@ export async function distributeHarvestYield(
   return { yieldMicroUsdc };
 }
 
+/**
+ * Reconciles yield accrued before a balance-changing onchain op (`deposit` or `rebalance`).
+ * Because Curve swap fees can make the previous post-deposit NAV slightly lower than contributed
+ * principal, comparing `valueBefore` against the stored `lastOnchainNav` captures exact yield.
+ */
+export async function reconcilePreOpHarvest(
+  db: Database,
+  valueBeforeMicroUsdc: bigint,
+  txHash?: string,
+  conversationId?: string,
+): Promise<{ yieldMicroUsdc: bigint }> {
+  const lastNavRaw = await db.getLastOnchainNav();
+  if (lastNavRaw === null) {
+    return { yieldMicroUsdc: 0n };
+  }
+  const lastNav = BigInt(lastNavRaw);
+  if (valueBeforeMicroUsdc <= lastNav) {
+    return { yieldMicroUsdc: 0n };
+  }
+  return distributeHarvestYield(db, lastNav, valueBeforeMicroUsdc, txHash, conversationId);
+}
+
+/**
+ * Applies an explicit `FundVault.harvest()` result: distributes `valueAfter - valueBefore`
+ * pro-rata across members and advances the `lastOnchainNav` watermark.
+ */
+export async function applyExplicitHarvest(
+  db: Database,
+  valueBeforeMicroUsdc: bigint,
+  valueAfterMicroUsdc: bigint,
+  txHash?: string,
+  conversationId?: string,
+): Promise<{ yieldMicroUsdc: bigint }> {
+  const result = await distributeHarvestYield(
+    db,
+    valueBeforeMicroUsdc,
+    valueAfterMicroUsdc,
+    txHash,
+    conversationId,
+  );
+  await db.setLastOnchainNav(valueAfterMicroUsdc.toString());
+  return result;
+}
+
+/**
+ * Adjusts a member's principal downward when an already-allocated payment is refunded.
+ */
+export async function applyRefundToMember(
+  db: Database,
+  memberId: string,
+  refundAmountCents: number,
+): Promise<{ previousPrincipalMicroUsdc: string; newPrincipalMicroUsdc: string } | null> {
+  const member = await db.getMemberById(memberId);
+  if (!member || refundAmountCents <= 0) return null;
+  const prev = BigInt(member.principalMicroUsdc);
+  const delta = centsToMicroUsdc(refundAmountCents);
+  const next = prev > delta ? prev - delta : 0n;
+  await db.updateMember(member.id, { principalMicroUsdc: next.toString() });
+  return {
+    previousPrincipalMicroUsdc: prev.toString(),
+    newPrincipalMicroUsdc: next.toString(),
+  };
+}
+
 export interface VoteTally {
   proposalId: string;
   yesWeightMicroUsdc: string;

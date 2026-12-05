@@ -23,6 +23,7 @@ import type {
 
 interface JsonStoreData {
   version: 1;
+  lastOnchainNavMicroUsdc: string | null;
   members: Member[];
   paymentRequests: PaymentRequest[];
   payments: Payment[];
@@ -36,6 +37,7 @@ interface JsonStoreData {
 function emptyStore(): JsonStoreData {
   return {
     version: 1,
+    lastOnchainNavMicroUsdc: null,
     members: [],
     paymentRequests: [],
     payments: [],
@@ -484,6 +486,17 @@ export class JsonFileDatabase implements Database {
   async listHarvests(): Promise<HarvestRecord[]> {
     await this.ensureInit();
     return structuredClone(this.data.harvests);
+  }
+
+  async getLastOnchainNav(): Promise<string | null> {
+    await this.ensureInit();
+    return this.data.lastOnchainNavMicroUsdc;
+  }
+
+  async setLastOnchainNav(valueMicroUsdc: string): Promise<void> {
+    await this.enqueueWrite(() => {
+      this.data.lastOnchainNavMicroUsdc = valueMicroUsdc;
+    });
   }
 
   // ------------------------------------------------ Stripe webhook idempotency

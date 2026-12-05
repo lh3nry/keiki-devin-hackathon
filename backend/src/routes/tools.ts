@@ -3,12 +3,13 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import { z } from "zod";
 import type { Database, ProposalStatus } from "../db/index.js";
 import {
+  applyExplicitHarvest,
   centsToMicroUsdc,
-  distributeHarvestYield,
   formatUsdFromCents,
   formatUsdFromMicroUsdc,
   memberTotalMicroUsdc,
   memberWeightBps,
+  reconcilePreOpHarvest,
   tallyProposalVotes,
   totalPoolMicroUsdc,
   validateTargetWeights,
@@ -160,6 +161,18 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
       if (!parsed.success) {
         throw new HttpError(400, parsed.error.issues[0]?.message ?? "Invalid amount_cents.");
       }
+      if (parsed.data.amount_cents < config.minContributionCents) {
+        throw new HttpError(
+          400,
+          `Minimum contribution is ${formatUsdFromCents(config.minContributionCents)}.`,
+        );
+      }
+      if (parsed.data.amount_cents > config.maxContributionCents) {
+        throw new HttpError(
+          400,
+          `Maximum contribution is ${formatUsdFromCents(config.maxContributionCents)}.`,
+        );
+      }
 
       const member = await db.upsertMember({
         keikiSenderId: ctx.senderId,
@@ -271,23 +284,16 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         totalMintMicroUsdc += centsToMicroUsdc(payment.amountCents);
       }
 
-      const existingMembers = await db.listMembers(ctx.conversationId);
-      const previousTrackedTotal = totalPoolMicroUsdc(existingMembers);
-
       const chainRes = await chain.mintAndDeposit(totalMintMicroUsdc);
       const valueBefore = BigInt(chainRes.valueBeforeMicroUsdc);
-      const valueAfter = BigInt(chainRes.valueAfterMicroUsdc);
 
-      // FundVault.deposit() harvests first: credit any pre-deposit yield delta to existing holders
-      if (valueBefore > previousTrackedTotal && previousTrackedTotal > 0n) {
-        await distributeHarvestYield(
-          db,
-          previousTrackedTotal,
-          valueBefore,
-          chainRes.txHash,
-          ctx.conversationId,
-        );
-      }
+      // FundVault.deposit() harvests first: credit any pre-deposit yield delta since last NAV
+      const { yieldMicroUsdc: harvestedYield } = await reconcilePreOpHarvest(
+        db,
+        valueBefore,
+        chainRes.txHash,
+        ctx.conversationId,
+      );
 
       // Credit each member's principal 1:1
       for (const payment of pending) {
@@ -299,6 +305,8 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
           principalMicroUsdc: nextPrincipal.toString(),
         });
       }
+
+      await db.setLastOnchainNav(chainRes.valueAfterMicroUsdc);
 
       const allocation = await db.createAllocation({
         conversationId: ctx.conversationId,
@@ -325,6 +333,8 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         total_amount_cents: totalAmountCents,
         total_amount_usd: formatUsdFromCents(totalAmountCents),
         minted_micro_usdc: totalMintMicroUsdc.toString(),
+        pre_deposit_yield_micro_usdc: harvestedYield.toString(),
+        pre_deposit_yield_usd: formatUsdFromMicroUsdc(harvestedYield),
         tx_hash: chainRes.txHash,
         explorer_url: `${config.explorerTxBaseUrl}${chainRes.txHash}`,
         value_before_micro_usdc: chainRes.valueBeforeMicroUsdc,
@@ -344,17 +354,41 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
     }),
   );
 
-  // 5. get_fund_state
+  // 5. get_fund_state (supports optional { harvest: true } for harvest-first earnings queries)
   router.post(
     "/get_fund_state",
     asyncHandler(async (req, res) => {
       const ctx = extractToolContext(req, false);
-      const members = await db.listMembers(ctx.conversationId);
-      const pending = await db.listPendingPayments(ctx.conversationId);
-      const openProposal = await db.getOpenProposal(ctx.conversationId);
+      let harvestedYieldMicroUsdc = 0n;
+      let harvestTxHash: string | undefined;
+
+      if (ctx.args.harvest === true) {
+        const harvestRes = await chain.harvest();
+        const applied = await applyExplicitHarvest(
+          db,
+          BigInt(harvestRes.valueBeforeMicroUsdc),
+          BigInt(harvestRes.valueAfterMicroUsdc),
+          harvestRes.txHash,
+          ctx.conversationId,
+        );
+        harvestedYieldMicroUsdc = applied.yieldMicroUsdc;
+        harvestTxHash = harvestRes.txHash;
+      }
+
+      const [members, pending, openProposal, lastNavRaw, harvests] = await Promise.all([
+        db.listMembers(ctx.conversationId),
+        db.listPendingPayments(ctx.conversationId),
+        db.getOpenProposal(ctx.conversationId),
+        db.getLastOnchainNav(),
+        db.listHarvests(),
+      ]);
 
       const poolTotal = totalPoolMicroUsdc(members);
       const pendingCents = pending.reduce((sum, p) => sum + p.amountCents, 0);
+      const totalYieldDistributed = harvests.reduce(
+        (sum, h) => sum + (BigInt(h.yieldMicroUsdc) > 0n ? BigInt(h.yieldMicroUsdc) : 0n),
+        0n,
+      );
 
       const memberSummaries = members.map((m) => {
         const total = memberTotalMicroUsdc(m);
@@ -382,12 +416,43 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         conversation_id: ctx.conversationId,
         pool_total_micro_usdc: poolTotal.toString(),
         pool_total_usd: formatUsdFromMicroUsdc(poolTotal),
+        last_onchain_nav_micro_usdc: lastNavRaw,
+        last_onchain_nav_usd: lastNavRaw ? formatUsdFromMicroUsdc(BigInt(lastNavRaw)) : null,
+        total_yield_distributed_micro_usdc: totalYieldDistributed.toString(),
+        total_yield_distributed_usd: formatUsdFromMicroUsdc(totalYieldDistributed),
+        harvested_now_micro_usdc: harvestedYieldMicroUsdc.toString(),
+        harvest_tx_hash: harvestTxHash ?? null,
         member_count: members.length,
         pending_payments_count: pending.length,
         pending_payments_usd: formatUsdFromCents(pendingCents),
         open_proposal_id: openProposal?.id ?? null,
         requester,
         members: memberSummaries,
+      });
+    }),
+  );
+
+  // 5b. harvest_yield (explicit harvest-first trigger for cron or earnings queries)
+  router.post(
+    "/harvest_yield",
+    asyncHandler(async (req, res) => {
+      const ctx = extractToolContext(req, false);
+      const harvestRes = await chain.harvest();
+      const { yieldMicroUsdc } = await applyExplicitHarvest(
+        db,
+        BigInt(harvestRes.valueBeforeMicroUsdc),
+        BigInt(harvestRes.valueAfterMicroUsdc),
+        harvestRes.txHash,
+        ctx.conversationId,
+      );
+
+      res.json({
+        tx_hash: harvestRes.txHash,
+        explorer_url: `${config.explorerTxBaseUrl}${harvestRes.txHash}`,
+        value_before_micro_usdc: harvestRes.valueBeforeMicroUsdc,
+        value_after_micro_usdc: harvestRes.valueAfterMicroUsdc,
+        yield_micro_usdc: yieldMicroUsdc.toString(),
+        yield_usd: formatUsdFromMicroUsdc(yieldMicroUsdc),
       });
     }),
   );
@@ -581,21 +646,11 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         );
       }
 
-      const members = await db.listMembers(ctx.conversationId);
-      const previousTrackedTotal = totalPoolMicroUsdc(members);
-
       const chainRes = await chain.rebalanceToWeights(proposal.targetWeightsBps);
       const valueBefore = BigInt(chainRes.valueBeforeMicroUsdc);
 
-      if (valueBefore > previousTrackedTotal && previousTrackedTotal > 0n) {
-        await distributeHarvestYield(
-          db,
-          previousTrackedTotal,
-          valueBefore,
-          chainRes.txHash,
-          ctx.conversationId,
-        );
-      }
+      await reconcilePreOpHarvest(db, valueBefore, chainRes.txHash, ctx.conversationId);
+      await db.setLastOnchainNav(chainRes.valueAfterMicroUsdc);
 
       const updated = await db.updateProposal(proposal.id, {
         status: "executed",

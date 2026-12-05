@@ -103,38 +103,33 @@ Edge cases: an expired or abandoned Checkout gets a nudge from the agent after N
 
 ## 4. Backend
 
-TypeScript service in `backend/` (Hono or Express, viem, SQLite or Postgres). It is the only component that holds secrets or signs transactions.
+Implemented as an Express + TypeScript service in [`backend/`](backend/README.md) (`viem`, `stripe`, `zod`, Render free-tier `render.yaml`). It is the only component that holds secrets or signs transactions. See [`backend/README.md`](backend/README.md) for the full route table, `curl` examples, environment variables, accounting model, and Render deployment guide.
 
 ### 4.1 Stripe
-- `createContributionCheckout(member, amount_cents)`: creates a Checkout Session with the metadata described in 3.1, sets success/cancel URLs, and expires the session after 24 h.
-- `POST /stripe/webhook`: verifies the signature with `STRIPE_WEBHOOK_SECRET` and handles `checkout.session.completed`, `checkout.session.expired`, `charge.refunded` and `charge.dispute.created`. Processing is idempotent on the event id.
-- Stripe Customer per member, plus a Customer Portal link for card changes.
-- Test mode only.
+- `createContributionCheckout(member, amount_cents)`: creates a 24 h Checkout Session with metadata (`member_id`, `conversation_id`, `request_id`), configurable min/max limits, and built-in `GET /stripe/success` and `GET /stripe/cancel` redirect pages.
+- `POST /stripe/webhook`: verifies `stripe-signature` with `STRIPE_WEBHOOK_SECRET`, is idempotent on `event.id`, and handles `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.expired`, `charge.refunded`, `charge.dispute.created`, and `charge.dispute.closed`.
+- Stripe Customer per member, plus a Customer Portal link (`update_payment_method`) for card changes.
+- Test mode only (`sk_live_*` keys are rejected on startup); `STRIPE_MODE=mock` is supported for local dev.
 
 ### 4.2 Ledger (DB)
-- `members` (keiki_sender_id, conversation_id, stripe_customer_id, chain_address)
-- `payment_requests` (request_id, member, amount, checkout_id, status)
-- `payments` (stripe_event_id, amount, status: settled|allocated|refunded)
-- `allocations` (payment ids, tx_hash, mint amount)
-- `proposals` / `votes` (mirrors of onchain state from the indexer)
+- Storage-agnostic async `Database` interface (`backend/src/db/interface.ts`) backed locally by `JsonFileDatabase` (`backend/src/db/json-db.ts`, zero-install atomic JSON file at `DB_FILE_PATH`, default `./data/db.json`) and swappable via `DB_DRIVER`.
+- Stores `members` (with off-chain `principalMicroUsdc` & `accruedYieldMicroUsdc`), `paymentRequests`, `payments`, `allocations`, `proposals`, `votes`, `harvests`, `processedStripeEvents`, and `lastOnchainNavMicroUsdc` (exact NAV watermark for yield splitting across Curve swap fees).
 
 ### 4.3 Tool API for Keiki
-- One `POST /tools/<name>` route per tool in §5.2. Each verifies the Keiki request signature and resolves `ctx.channel.userId` → member.
-- Enforces business rules the agent can't override: the 1:1 mint (minted amount == settled cents × 10⁴ at 6 decimals), and a vote may only be cast by the sender who owns it.
+- `POST /tools/<name>` routes for all tools in §5.2 plus `POST /tools/harvest_yield`, verifying `KEIKI_WEBHOOK_SECRET` (header or HMAC-SHA256) and resolving `ctx.channel.userId` → member.
+- Enforces business rules the agent can't override: 1:1 mint (`cents × 10⁴` micro-USDC), sender-only weighted voting, weight allowlist/max-shift checks, and passed-vote gating on `execute_reallocation`.
 - Registered with Keiki as webhook tools (`executionType: "webhook"`).
 
 ### 4.4 Keiki notices
-- `notifyAgent(conversationId, text)` → `POST /api/v1/developer/agents/:id/notice`. It is sent when a payment settles or expires, a vote passes or expires, an execution is confirmed, or (from cron) an APY moves.
+- `notifyAgent(conversationId, text)` → `POST /api/v1/developer/agents/:id/notice`. Sent when a payment settles, expires, is refunded/disputed, or when a proposal vote passes.
 - Needs `KEIKI_API_KEY` with `agents:write`.
 
-### 4.5 Chain relayer and indexer
-- Relayer: a viem wallet using `RELAYER_PRIVATE_KEY`, separate from the deployer key. It holds the `MockUSDC` minter role and GroupFund's relayer role.
-- Indexer: subscribes to GroupFund and vault events and updates the DB.
-- `chain.ts`: a typed wrapper generated from the DeFi ABIs. This is the interface contract with DeFi.
+### 4.5 Chain relayer
+- `ChainClient` (`backend/src/services/chain.ts`): `ViemChainClient` wired to `FundVault`, `YieldDistributor`, and `MockStablecoin` (from `contracts/deployments/sepolia.json` or env vars) using `RELAYER_PRIVATE_KEY`, plus `MockChainClient` (`CHAIN_MODE=mock`) for local dev/tests.
 
 ### 4.6 Infra
-- Public HTTPS URL for Stripe and Keiki: `npx @onkeiki/cli dev --port <port>` (a tunnel) for development, any host for the demo.
-- `.env` (gitignored) holds `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `KEIKI_API_KEY`, `KEIKI_AGENT_ID`, `RPC_URL`, `RELAYER_PRIVATE_KEY` and contract addresses. A committed `.env.example` lists the names.
+- Render free-tier Blueprint in `render.yaml` (`rootDir: backend`, `healthCheckPath: /health`).
+- `backend/.env.example` lists all configuration variables; run locally with `CHAIN_MODE=mock STRIPE_MODE=mock npm run dev`.
 
 ---
 

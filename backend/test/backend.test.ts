@@ -19,6 +19,7 @@ import type { CheckoutSessionResult, StripeService } from "../src/services/strip
 
 class FakeStripeService implements StripeService {
   readonly isConfigured = true;
+  readonly mode = "mock" as const;
   private counter = 0;
 
   async ensureCustomer(member: Member): Promise<string> {
@@ -73,8 +74,11 @@ function makeTestConfig(dbFilePath: string): AppConfig {
     publicBaseUrl: "http://localhost:3000",
     dbDriver: "json",
     dbFilePath,
+    stripeMode: "mock",
     stripeSuccessUrl: "https://example.com/success",
     stripeCancelUrl: "https://example.com/cancel",
+    minContributionCents: 100,
+    maxContributionCents: 1_000_000,
     keikiApiBaseUrl: "https://api.onkeiki.com",
     adminSenderIds: new Set(["admin_1"]),
     chainMode: "mock",

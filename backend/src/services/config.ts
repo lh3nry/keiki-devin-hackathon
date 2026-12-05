@@ -27,10 +27,13 @@ export interface AppConfig {
   publicBaseUrl: string;
   dbDriver: string;
   dbFilePath: string;
+  stripeMode: "live" | "mock";
   stripeSecretKey?: string;
   stripeWebhookSecret?: string;
   stripeSuccessUrl: string;
   stripeCancelUrl: string;
+  minContributionCents: number;
+  maxContributionCents: number;
   keikiApiBaseUrl: string;
   keikiApiKey?: string;
   keikiAgentId?: string;
@@ -137,16 +140,30 @@ export function loadConfig(): AppConfig {
   const rawChainMode = (process.env.CHAIN_MODE ?? "live").toLowerCase();
   const chainMode: "live" | "mock" = rawChainMode === "mock" ? "mock" : "live";
 
+  const rawStripeMode = (process.env.STRIPE_MODE ?? "live").toLowerCase();
+  const stripeMode: "live" | "mock" = rawStripeMode === "mock" ? "mock" : "live";
+
+  const port = Number(process.env.PORT ?? 3000);
+  const publicBaseUrl = (process.env.PUBLIC_BASE_URL ?? `http://localhost:${port}`).replace(
+    /\/+$/,
+    "",
+  );
+
   return {
-    port: Number(process.env.PORT ?? 3000),
+    port,
     nodeEnv: process.env.NODE_ENV ?? "development",
-    publicBaseUrl: process.env.PUBLIC_BASE_URL ?? `http://localhost:${process.env.PORT ?? 3000}`,
+    publicBaseUrl,
     dbDriver: process.env.DB_DRIVER ?? "json",
     dbFilePath: process.env.DB_FILE_PATH ?? "./data/db.json",
+    stripeMode,
     stripeSecretKey: process.env.STRIPE_SECRET_KEY || undefined,
     stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET || undefined,
-    stripeSuccessUrl: process.env.STRIPE_SUCCESS_URL ?? "https://example.com/payment-success",
-    stripeCancelUrl: process.env.STRIPE_CANCEL_URL ?? "https://example.com/payment-cancel",
+    stripeSuccessUrl:
+      process.env.STRIPE_SUCCESS_URL ??
+      `${publicBaseUrl}/stripe/success?session_id={CHECKOUT_SESSION_ID}`,
+    stripeCancelUrl: process.env.STRIPE_CANCEL_URL ?? `${publicBaseUrl}/stripe/cancel`,
+    minContributionCents: Number(process.env.MIN_CONTRIBUTION_CENTS ?? 100),
+    maxContributionCents: Number(process.env.MAX_CONTRIBUTION_CENTS ?? 1_000_000),
     keikiApiBaseUrl: (process.env.KEIKI_API_BASE_URL ?? "https://api.onkeiki.com").replace(/\/+$/, ""),
     keikiApiKey: process.env.KEIKI_API_KEY || undefined,
     keikiAgentId: process.env.KEIKI_AGENT_ID || undefined,

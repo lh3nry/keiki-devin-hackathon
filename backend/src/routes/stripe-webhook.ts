@@ -1,7 +1,7 @@
 import { Router, type Request, type Response } from "express";
 import type Stripe from "stripe";
 import type { Database } from "../db/index.js";
-import { formatUsdFromCents } from "../services/accounting.js";
+import { applyRefundToMember, formatUsdFromCents } from "../services/accounting.js";
 import type { KeikiService } from "../services/keiki.js";
 import type { StripeService } from "../services/stripe.js";
 
@@ -64,8 +64,18 @@ async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): 
   const { db, keiki } = deps;
 
   switch (event.type) {
-    case "checkout.session.completed": {
+    case "checkout.session.completed":
+    case "checkout.session.async_payment_succeeded": {
       const session = event.data.object as Stripe.Checkout.Session;
+      if (
+        event.type === "checkout.session.completed" &&
+        session.payment_status &&
+        session.payment_status !== "paid"
+      ) {
+        // Async payment method (e.g. bank debit) not settled yet; wait for async_payment_succeeded
+        return;
+      }
+
       const meta = session.metadata ?? {};
       const requestId = meta.request_id;
       const reqRecord = requestId
@@ -77,7 +87,7 @@ async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): 
       const amountCents = session.amount_total ?? reqRecord?.amountCents ?? 0;
 
       if (!memberId || !conversationId || amountCents <= 0) {
-        console.warn("[stripe] checkout.session.completed missing metadata/amount", session.id);
+        console.warn(`[stripe] ${event.type} missing metadata/amount`, session.id);
         return;
       }
 
@@ -149,13 +159,26 @@ async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): 
       const payment = await db.getPaymentByPaymentIntentId(paymentIntentId);
       if (!payment) return;
 
+      const wasAllocated = payment.status === "allocated";
+      const refundCents =
+        charge.amount_refunded && charge.amount_refunded > 0
+          ? Math.min(charge.amount_refunded, payment.amountCents)
+          : payment.amountCents;
+
       await db.updatePaymentStatus(payment.id, "refunded");
+      if (wasAllocated) {
+        await applyRefundToMember(db, payment.memberId, refundCents);
+      }
+
       const member = await db.getMemberById(payment.memberId);
       const label = member?.displayName ?? member?.keikiSenderId ?? payment.memberId;
+      const detail = wasAllocated
+        ? "Member principal was reduced off-chain; onchain withdrawal may be required."
+        : "Excluded from pending allocations.";
       await safeNotify(
         keiki,
         payment.conversationId,
-        `Payment ${payment.id} (${formatUsdFromCents(payment.amountCents)}) from ${label} was refunded.`,
+        `Payment ${payment.id} (${formatUsdFromCents(refundCents)}) from ${label} was refunded. ${detail}`,
       );
       return;
     }
@@ -179,6 +202,38 @@ async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): 
         payment.conversationId,
         `Dispute opened on payment ${payment.id} (${formatUsdFromCents(payment.amountCents)}) from ${label}.`,
       );
+      return;
+    }
+
+    case "charge.dispute.closed": {
+      const dispute = event.data.object as Stripe.Dispute;
+      const paymentIntentId =
+        typeof dispute.payment_intent === "string"
+          ? dispute.payment_intent
+          : dispute.payment_intent?.id;
+      if (!paymentIntentId) return;
+
+      const payment = await db.getPaymentByPaymentIntentId(paymentIntentId);
+      if (!payment) return;
+
+      const member = await db.getMemberById(payment.memberId);
+      const label = member?.displayName ?? member?.keikiSenderId ?? payment.memberId;
+
+      if (dispute.status === "won") {
+        const restoredStatus = payment.allocationId ? "allocated" : "settled";
+        await db.updatePaymentStatus(payment.id, restoredStatus);
+        await safeNotify(
+          keiki,
+          payment.conversationId,
+          `Dispute on payment ${payment.id} (${formatUsdFromCents(payment.amountCents)}) from ${label} was won; status restored to ${restoredStatus}.`,
+        );
+      } else {
+        await safeNotify(
+          keiki,
+          payment.conversationId,
+          `Dispute on payment ${payment.id} (${formatUsdFromCents(payment.amountCents)}) from ${label} closed with status "${dispute.status}".`,
+        );
+      }
       return;
     }
 

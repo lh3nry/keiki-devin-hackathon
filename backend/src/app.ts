@@ -47,12 +47,31 @@ export function createApp(deps: AppDependencies): Express {
       service: "group-fund-backend",
       db: deps.db.driver,
       chain_mode: deps.chain.mode,
+      stripe_mode: deps.stripe.mode,
       integrations: {
         stripe: deps.stripe.isConfigured,
         keiki: deps.keiki.isConfigured,
         chain: deps.chain.isConfigured,
       },
     });
+  });
+
+  app.get("/stripe/success", (_req, res) => {
+    res
+      .status(200)
+      .type("html")
+      .send(
+        "<!doctype html><html><body style='font-family:sans-serif;max-width:480px;margin:64px auto;text-align:center'><h1>Contribution received</h1><p>Your test-mode payment succeeded. You can return to the group chat — the fund agent will confirm once allocated.</p></body></html>",
+      );
+  });
+
+  app.get("/stripe/cancel", (_req, res) => {
+    res
+      .status(200)
+      .type("html")
+      .send(
+        "<!doctype html><html><body style='font-family:sans-serif;max-width:480px;margin:64px auto;text-align:center'><h1>Payment cancelled</h1><p>No charge was made. Return to the group chat if you want a new link.</p></body></html>",
+      );
   });
 
   app.use(
