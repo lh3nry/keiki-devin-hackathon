@@ -3,7 +3,7 @@ import type Stripe from "stripe";
 import type { Database, ScenarioPool } from "../db/index.js";
 import { applyRefundToMember, formatUsdFromCents } from "../services/accounting.js";
 import type { KeikiService } from "../services/keiki.js";
-import { creditSantaPool } from "../services/scenarios.js";
+import { creditSantaPool, debitSantaPool } from "../services/scenarios.js";
 import type { StripeService } from "../services/stripe.js";
 
 export interface StripeWebhookDeps {
@@ -186,6 +186,9 @@ async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): 
       if (!payment) return;
 
       const wasAllocated = payment.status === "allocated";
+      const isSantaCollection = payment.pool === "santa" && payment.collect !== false;
+      const shouldDebitSanta =
+        isSantaCollection && payment.status !== "refunded" && payment.status !== "disputed";
       const refundCents =
         charge.amount_refunded && charge.amount_refunded > 0
           ? Math.min(charge.amount_refunded, payment.amountCents)
@@ -195,16 +198,23 @@ async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): 
       if (wasAllocated) {
         await applyRefundToMember(db, payment.memberId, refundCents);
       }
+      let santaDetail = "";
+      if (shouldDebitSanta) {
+        const remainingSanta = await debitSantaPool(db, payment.conversationId, refundCents);
+        santaDetail = ` Secret Santa pool reduced to ${formatUsdFromCents(remainingSanta)}.`;
+      }
 
       const member = await db.getMemberById(payment.memberId);
-      const label = member?.displayName ?? member?.keikiSenderId ?? payment.memberId;
+      const label = payment.person ?? member?.displayName ?? member?.keikiSenderId ?? payment.memberId;
       const detail = wasAllocated
         ? "Member principal was reduced off-chain; onchain withdrawal may be required."
-        : "Excluded from pending allocations.";
+        : isSantaCollection
+          ? santaDetail.trim()
+          : "Excluded from pending allocations.";
       await safeNotify(
         keiki,
         payment.conversationId,
-        `Payment ${payment.id} (${formatUsdFromCents(refundCents)}) from ${label} was refunded. ${detail}`,
+        `Payment ${payment.id} (${formatUsdFromCents(refundCents)}) from ${label} was refunded.${detail ? ` ${detail}` : ""}`,
         payment.agentId,
       );
       return;
@@ -221,13 +231,22 @@ async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): 
       const payment = await db.getPaymentByPaymentIntentId(paymentIntentId);
       if (!payment) return;
 
+      const isSantaCollection = payment.pool === "santa" && payment.collect !== false;
+      const shouldDebitSanta =
+        isSantaCollection && payment.status !== "disputed" && payment.status !== "refunded";
+
       await db.updatePaymentStatus(payment.id, "disputed");
+      let santaSuffix = "";
+      if (shouldDebitSanta) {
+        const remainingSanta = await debitSantaPool(db, payment.conversationId, payment.amountCents);
+        santaSuffix = ` Secret Santa pool reduced to ${formatUsdFromCents(remainingSanta)}.`;
+      }
       const member = await db.getMemberById(payment.memberId);
-      const label = member?.displayName ?? member?.keikiSenderId ?? payment.memberId;
+      const label = payment.person ?? member?.displayName ?? member?.keikiSenderId ?? payment.memberId;
       await safeNotify(
         keiki,
         payment.conversationId,
-        `Dispute opened on payment ${payment.id} (${formatUsdFromCents(payment.amountCents)}) from ${label}.`,
+        `Dispute opened on payment ${payment.id} (${formatUsdFromCents(payment.amountCents)}) from ${label}.${santaSuffix}`,
         payment.agentId,
       );
       return;
@@ -248,8 +267,12 @@ async function handleStripeEvent(event: Stripe.Event, deps: StripeWebhookDeps): 
       const label = member?.displayName ?? member?.keikiSenderId ?? payment.memberId;
 
       if (dispute.status === "won") {
+        const wasDisputed = payment.status === "disputed";
         const restoredStatus = payment.allocationId ? "allocated" : "settled";
         await db.updatePaymentStatus(payment.id, restoredStatus);
+        if (wasDisputed && payment.pool === "santa" && payment.collect !== false) {
+          await creditSantaPool(db, payment.conversationId, payment.amountCents);
+        }
         await safeNotify(
           keiki,
           payment.conversationId,

@@ -176,6 +176,17 @@ export async function creditSantaPool(
   return state.santaPoolCents;
 }
 
+export async function debitSantaPool(
+  db: Database,
+  conversationId: string,
+  amountCents: number,
+): Promise<number> {
+  const state = await getOrInitScenarioState(db, conversationId);
+  state.santaPoolCents = Math.max(0, state.santaPoolCents - amountCents);
+  await db.saveScenarioState(conversationId, state);
+  return state.santaPoolCents;
+}
+
 export async function purchaseSecretSantaGift(
   db: Database,
   conversationId: string,
