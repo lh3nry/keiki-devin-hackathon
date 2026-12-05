@@ -57,6 +57,15 @@ test("the hosted trip prompt reconciles transfers and requires a successful prev
   assert.match(systemPrompt, /If the tool is unavailable or the call fails, say\s+that the request was not recorded and do not ask for CONFIRM/);
 });
 
+test("the hosted trip prompt requires USD quotes, matching hotel occupancy, and plain text", () => {
+  const { systemPrompt } = hostedConfig("trip", "https://tools.example.com");
+  assert.match(systemPrompt, /Pass currency: "USD" to\s+Kiwi's search_flight and Trivago's hotel searches/);
+  assert.match(systemPrompt, /label it with that currency[\s\S]+never relabel it as USD/);
+  assert.match(systemPrompt, /two guests per room, rounding up[\s\S]+matching room count[\s\S]+total for all rooms and nights/);
+  assert.match(systemPrompt, /single-room or\s+nightly rate[\s\S]+full total is unverified/);
+  assert.match(systemPrompt, /plain text only: no emojis or Markdown/);
+});
+
 test("signed webhook payment needs verified private context and survives a backend restart", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mock-ledger-"));
   const secret = "local-test-secret";
