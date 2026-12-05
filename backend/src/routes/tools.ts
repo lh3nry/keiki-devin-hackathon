@@ -730,6 +730,26 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
   );
 
   // 11. send_payout (Group Fund withdrawal via FundVault.withdraw)
+  const payoutLocks = new Map<string, Promise<void>>();
+  async function withPayoutLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = payoutLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => next);
+    payoutLocks.set(key, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (payoutLocks.get(key) === tail) {
+        payoutLocks.delete(key);
+      }
+    }
+  }
+
   const sendPayoutSchema = z.object({
     person: z.string().trim().min(1).max(80).optional(),
     recipient: z.string().trim().min(1).max(80).optional(),
@@ -763,17 +783,16 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         throw new HttpError(400, "Provide recipient wallet to_address for live onchain payouts.");
       }
 
-      const members = await db.listMembers(ctx.conversationId);
-      const poolTotal = totalPoolMicroUsdc(members);
-      const requestedMicro = centsToMicroUsdc(amountCents);
-      if (requestedMicro > poolTotal) {
-        throw new HttpError(
-          400,
-          `Requested payout (${formatUsdFromCents(amountCents)}) exceeds fund balance (${formatUsdFromMicroUsdc(poolTotal)}).`,
-        );
-      }
-
       if (parsed.data.confirmed === false) {
+        const members = await db.listMembers(ctx.conversationId);
+        const poolTotal = totalPoolMicroUsdc(members);
+        const requestedMicro = centsToMicroUsdc(amountCents);
+        if (requestedMicro > poolTotal) {
+          throw new HttpError(
+            400,
+            `Requested payout (${formatUsdFromCents(amountCents)}) exceeds fund balance (${formatUsdFromMicroUsdc(poolTotal)}).`,
+          );
+        }
         res.json({
           status: "confirmation_required",
           action: {
@@ -788,54 +807,68 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
         return;
       }
 
-      const chainRes = await chain.withdraw(
-        requestedMicro,
-        parsed.data.to_address as `0x${string}` | undefined,
-      );
-      const valueBefore = BigInt(chainRes.valueBeforeMicroUsdc);
-      await reconcilePreOpHarvest(db, valueBefore, chainRes.txHash, ctx.conversationId);
-
-      // Deduct payout pro-rata across active members in this conversation
-      const refreshedMembers = await db.listMembers(ctx.conversationId);
-      const refreshedTotal = totalPoolMicroUsdc(refreshedMembers);
-      if (refreshedTotal > 0n) {
-        let remaining = requestedMicro;
-        const active = refreshedMembers.filter((m) => memberTotalMicroUsdc(m) > 0n);
-        for (let i = 0; i < active.length; i++) {
-          const m = active[i];
-          const mTotal = memberTotalMicroUsdc(m);
-          const deduction =
-            i === active.length - 1 ? remaining : (requestedMicro * mTotal) / refreshedTotal;
-          remaining -= deduction;
-
-          const curYield = BigInt(m.accruedYieldMicroUsdc);
-          const curPrincipal = BigInt(m.principalMicroUsdc);
-          const fromYield = deduction <= curYield ? deduction : curYield;
-          const fromPrincipal = deduction - fromYield;
-          await db.updateMember(m.id, {
-            accruedYieldMicroUsdc: (curYield - fromYield).toString(),
-            principalMicroUsdc: (curPrincipal > fromPrincipal ? curPrincipal - fromPrincipal : 0n).toString(),
-          });
+      const payload = await withPayoutLock(ctx.conversationId, async () => {
+        const members = await db.listMembers(ctx.conversationId);
+        const poolTotal = totalPoolMicroUsdc(members);
+        const requestedMicro = centsToMicroUsdc(amountCents);
+        if (requestedMicro > poolTotal) {
+          throw new HttpError(
+            400,
+            `Requested payout (${formatUsdFromCents(amountCents)}) exceeds fund balance (${formatUsdFromMicroUsdc(poolTotal)}).`,
+          );
         }
-      }
 
-      await db.setLastOnchainNav(chainRes.valueAfterMicroUsdc);
-      const updatedMembers = await db.listMembers(ctx.conversationId);
-      const remainingPool = totalPoolMicroUsdc(updatedMembers);
+        const chainRes = await chain.withdraw(
+          requestedMicro,
+          parsed.data.to_address as `0x${string}` | undefined,
+        );
+        const valueBefore = BigInt(chainRes.valueBeforeMicroUsdc);
+        await reconcilePreOpHarvest(db, valueBefore, chainRes.txHash, ctx.conversationId);
 
-      res.json({
-        status: "recorded",
-        recipient,
-        to_address: parsed.data.to_address ?? null,
-        amount_cents: amountCents,
-        amount_usd: formatUsdFromCents(amountCents),
-        amount_out_micro_usdc: chainRes.amountOutMicroUsdc,
-        amount_out_usd: formatUsdFromMicroUsdc(BigInt(chainRes.amountOutMicroUsdc)),
-        remaining_pool_micro_usdc: remainingPool.toString(),
-        remaining_pool_usd: formatUsdFromMicroUsdc(remainingPool),
-        tx_hash: chainRes.txHash,
-        explorer_url: `${config.explorerTxBaseUrl}${chainRes.txHash}`,
+        // Deduct payout pro-rata across active members in this conversation
+        const refreshedMembers = await db.listMembers(ctx.conversationId);
+        const refreshedTotal = totalPoolMicroUsdc(refreshedMembers);
+        if (refreshedTotal > 0n) {
+          let remaining = requestedMicro;
+          const active = refreshedMembers.filter((m) => memberTotalMicroUsdc(m) > 0n);
+          for (let i = 0; i < active.length; i++) {
+            const m = active[i];
+            const mTotal = memberTotalMicroUsdc(m);
+            const deduction =
+              i === active.length - 1 ? remaining : (requestedMicro * mTotal) / refreshedTotal;
+            remaining -= deduction;
+
+            const curYield = BigInt(m.accruedYieldMicroUsdc);
+            const curPrincipal = BigInt(m.principalMicroUsdc);
+            const fromYield = deduction <= curYield ? deduction : curYield;
+            const fromPrincipal = deduction - fromYield;
+            await db.updateMember(m.id, {
+              accruedYieldMicroUsdc: (curYield - fromYield).toString(),
+              principalMicroUsdc: (curPrincipal > fromPrincipal ? curPrincipal - fromPrincipal : 0n).toString(),
+            });
+          }
+        }
+
+        await db.setLastOnchainNav(chainRes.valueAfterMicroUsdc);
+        const updatedMembers = await db.listMembers(ctx.conversationId);
+        const remainingPool = totalPoolMicroUsdc(updatedMembers);
+
+        return {
+          status: "recorded",
+          recipient,
+          to_address: parsed.data.to_address ?? null,
+          amount_cents: amountCents,
+          amount_usd: formatUsdFromCents(amountCents),
+          amount_out_micro_usdc: chainRes.amountOutMicroUsdc,
+          amount_out_usd: formatUsdFromMicroUsdc(BigInt(chainRes.amountOutMicroUsdc)),
+          remaining_pool_micro_usdc: remainingPool.toString(),
+          remaining_pool_usd: formatUsdFromMicroUsdc(remainingPool),
+          tx_hash: chainRes.txHash,
+          explorer_url: `${config.explorerTxBaseUrl}${chainRes.txHash}`,
+        };
       });
+
+      res.json(payload);
     }),
   );
 
