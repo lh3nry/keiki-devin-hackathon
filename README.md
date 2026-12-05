@@ -17,7 +17,7 @@ The work splits into three areas:
 > **Status**
 > - **DeFi:** contracts built, tested locally and deployed on Sepolia ([§6](#6-defi), addresses in `contracts/deployments/sepolia.json`). There is no governance contract: proposals and votes live in the backend DB.
 > - **Agentic:** Keiki agent "FundManager" exists, with the group fund steward prompt (`agent/system-prompt.md`) and group chats on. It has no tools yet.
-> - **Backend:** Express + TypeScript service (`backend/`), generic `Database` interface + atomic JSON file store, Stripe test-mode Checkout/Portal/webhooks, off-chain accounting & governance, `viem` chain client, and Render Blueprint (`render.yaml`) are implemented and tested (13/13). See [§4](#4-backend) and [`backend/README.md`](backend/README.md).
+> - **Backend:** Express + TypeScript service (`backend/`), generic `Database` interface + atomic JSON file store, Stripe test-mode Checkout/Portal/webhooks, off-chain accounting & governance, `viem` chain client, and Render Blueprint (`render.yaml`) are implemented and tested (20/20). The Stripe → Sepolia flow (Checkout → webhook → mint + `FundVault.deposit`) has been run end to end locally with `stripe listen`. See [§4](#4-backend) and [`backend/README.md`](backend/README.md).
 >
 > Each area has a checklist: [Backend](#47-checklist), [Agentic](#54-checklist), [DeFi](#65-checklist).
 
@@ -133,12 +133,14 @@ Implemented as an Express + TypeScript service in [`backend/`](backend/README.md
 
 ### 4.2 Ledger (DB)
 - Storage-agnostic async `Database` interface (`backend/src/db/interface.ts`) backed locally by `JsonFileDatabase` (`backend/src/db/json-db.ts`, zero-install atomic JSON file at `DB_FILE_PATH`, default `./data/db.json`) and swappable via `DB_DRIVER`.
-- Stores `members` (with off-chain `principalMicroUsdc` & `accruedYieldMicroUsdc`), `paymentRequests`, `payments`, `allocations`, `proposals`, `votes`, `harvests`, `processedStripeEvents`, and `lastOnchainNavMicroUsdc` (exact NAV watermark for yield splitting across Curve swap fees).
+- Stores `members` (with off-chain `principalMicroUsdc`, `accruedYieldMicroUsdc` and `swapCostMicroUsdc`), `paymentRequests`, `payments` (`settled` → `allocating` → `allocated`, or `refunded`/`disputed`), `allocations`, `proposals`, `votes`, `harvests`, `processedStripeEvents`, and `lastOnchainNavMicroUsdc` (exact NAV watermark for yield splitting across Curve swap fees).
+- Swap-cost booking: each deposit credits paid principal and books the exact Curve swap cost (`minted − (valueAfter − valueBefore)` from `Deposited`) to the payers pro rata; rebalance losses are charged to members by balance. A member's total is principal + yield − swap cost, so member totals match `FundVault.totalValue()`.
 - Planned for `relay_to_group` (§3.3): `members.group_conversation_id`, saved from group tool calls.
 
 ### 4.3 Tool API for Keiki
 - `POST /tools/<name>` routes for all tools in §5.2 plus `POST /tools/harvest_yield`, verifying `KEIKI_WEBHOOK_SECRET` (header or HMAC-SHA256) and resolving `ctx.channel.userId` → member.
 - Enforces business rules the agent can't override: 1:1 mint (`cents × 10⁴` micro-USDC), harvest before balance changes or earnings queries, sender-only weighted voting, weight allowlist/max-shift checks, and passed-vote gating on `execute_reallocation`.
+- `allocate_pending_payments` claims the settled payments (`allocating`) before any chain call, so concurrent or retried calls cannot deposit twice. A deposit that provably did not land releases them; one sent with an unknown outcome keeps them claimed and returns 502 with the tx hash.
 - Registered with Keiki as webhook tools (`executionType: "webhook"`).
 
 ### 4.4 Keiki notices
@@ -147,13 +149,14 @@ Implemented as an Express + TypeScript service in [`backend/`](backend/README.md
 
 ### 4.5 Chain relayer
 - `ChainClient` (`backend/src/services/chain.ts`): `ViemChainClient` wired to `FundVault`, `YieldDistributor`, and `MockStablecoin` (loaded from `contracts/deployments/sepolia.json` or env vars) using `RELAYER_PRIVATE_KEY` (can be the deployer key from root `.env`, which holds `MINTER_ROLE`, `OPERATOR_ROLE`, and `YieldDistributor` owner), plus `MockChainClient` (`CHAIN_MODE=mock`) for local dev/tests.
+- Every write checks its receipt (`status === "success"`), so a reverted mint, deposit, harvest or rebalance is never booked.
 - Governance is off-chain: proposals and votes are DB rows. `execute_reallocation` checks the tally (threshold, deadline, max shift), then sends `FundVault.setWeights` + `rebalance`.
 
 ### 4.6 Infra & Quick Start
 - Render free-tier Blueprint in `render.yaml` (`rootDir: backend`, `buildCommand: npm install && npm run build`, `startCommand: npm start`, `healthCheckPath: /health`).
-- `backend/.env.example` lists all configuration variables; for local development with Stripe/Keiki webhooks, use `stripe listen` or `npx @onkeiki/cli dev --port <port>`.
+- `backend/.env.example` lists all configuration variables; for local development with Stripe/Keiki webhooks, use `stripe listen --events checkout.session.completed,checkout.session.async_payment_succeeded,checkout.session.expired,charge.refunded,charge.dispute.created,charge.dispute.closed --forward-to localhost:3000/stripe/webhook` (newer Stripe CLIs require `--events`; set `STRIPE_WEBHOOK_SECRET` to the secret it prints) or `npx @onkeiki/cli dev --port <port>`.
 - Run locally without API keys: `cd backend && npm install && CHAIN_MODE=mock STRIPE_MODE=mock npm run dev`.
-- Run tests: `cd backend && npm run typecheck && npm run build && npm test` (13/13 passing).
+- Run tests: `cd backend && npm run typecheck && npm run build && npm test` (20/20 passing).
 - Implemented routes: `GET /health`, `GET /stripe/success`, `GET /stripe/cancel`, `POST /stripe/webhook`, and `POST /tools/{create_contribution_link,update_payment_method,list_pending_payments,allocate_pending_payments,get_fund_state,harvest_yield,get_vault_state,propose_reallocation,record_vote,execute_reallocation,set_mock_apy}`. See [`backend/README.md`](backend/README.md) for full schemas and `curl` examples.
 
 ### 4.7 Checklist
@@ -165,7 +168,12 @@ Implemented as an Express + TypeScript service in [`backend/`](backend/README.md
 - [x] Stripe Customer per member plus Customer Portal link (`update_payment_method`)
 - [x] DB schema: members, payment_requests, payments, allocations, harvests, proposals, votes, processed_stripe_events, NAV watermark
 - [x] Harvest-first accounting: exact NAV-delta yield splitting across Curve swap fees
+- [x] Swap-cost booking on deposits and rebalances, so member totals equal the vault value
 - [x] `allocate_pending_payments`: mint USDC 1:1 then `FundVault.deposit`
+- [x] Allocation safety: claim before chain call (no double deposit), receipt status checks on every write
+- [x] Stripe webhook errors return 500 instead of crashing the process
+- [x] End-to-end local test: Stripe test Checkout → `stripe listen` webhook → Sepolia mint + deposit
+- [x] Demo deposit withdrawn from `FundVault` so every dollar in the vault belongs to a member
 - [ ] Withdrawal / refund path through `FundVault.withdraw` (off-chain principal adjustment + notice done; onchain withdraw remaining)
 - [x] Proposals table (targets, rationale, deadline, weight snapshot) and votes table (member, yes/no)
 - [x] Tally by member share weight; threshold, deadline and max-shift checks
