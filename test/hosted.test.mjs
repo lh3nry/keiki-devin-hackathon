@@ -7,20 +7,71 @@ import { join } from "node:path";
 import test from "node:test";
 import { agents, hostedConfig } from "../agent/hosted.ts";
 import { createToolServer } from "../backend/server.ts";
+import { localScenarioTools } from "../backend/tools.ts";
 
 test("hosted agents enable mention-only group chats and attach just their scenario tools", () => {
   const subsets = {
-    fund: ["get_group", "record_contribution", "get_balances", "request_payment", "send_payout"],
+    fund: ["get_group", "get_balances", "get_fund_state", "create_contribution_link", "request_payment", "send_payout"],
     trip: ["get_group", "split_expense", "get_balances", "request_payment"],
-    santa: ["get_group", "draw_secret_santa", "request_payment", "purchase_gift"],
+    santa: ["get_group", "draw_secret_santa", "request_payment", "purchase_gift", "get_balances"],
   };
   for (const [scenario, names] of Object.entries(subsets)) {
     const config = hostedConfig(scenario, "https://tools.example.com");
     assert.equal(config.harness, "flue");
-    assert.deepEqual(config.features, { groupChats: true, groupReplyMode: "mention" });
+    assert.deepEqual(config.features, {
+      groupChats: true,
+      groupReplyMode: "mention",
+      ...(scenario === "trip" ? { subagentMaxSteps: 12 } : {}),
+    });
+    assert.equal(config.maxSteps, scenario === "trip" ? 20 : undefined);
     assert.deepEqual(config.tools.map(({ name }) => name), names);
     assert.ok(config.tools.every((tool) => tool.webhookUrl === `https://tools.example.com/tools/${tool.name}`));
     assert.match(config.systemPrompt, /later message in the same\s+private chat/);
+  }
+});
+
+test("the hosted scenario prompts name their assigned tools, not other scenarios' tools", () => {
+  const knownTools = new Set([...Object.values(agents).flatMap(({ tools }) => tools), "record_contribution"]);
+  for (const scenario of Object.keys(agents)) {
+    const { name, tools } = agents[scenario];
+    const { systemPrompt } = hostedConfig(scenario, "https://tools.example.com");
+    const scenarioPrompt = systemPrompt.split(`# ${name}\n`)[1];
+    for (const tool of knownTools) {
+      assert.equal(new RegExp(`\\b${tool}\\b`).test(scenarioPrompt), tools.includes(tool), `${scenario}: ${tool}`);
+    }
+  }
+});
+
+test("hosted tools expose the PR #6 argument names and optional confirmation flags", () => {
+  const contracts = {
+    create_contribution_link: [["amount_cents"], []],
+    request_payment: [["person", "amountCents"], ["pool", "collect", "confirmed"]],
+    send_payout: [["person", "amount_cents"], ["confirmed"]],
+    split_expense: [["description", "paidBy", "amountCents", "participants"], []],
+    draw_secret_santa: [["budgetCents"], []],
+    purchase_gift: [["person", "item", "amountCents"], ["confirmed"]],
+  };
+  for (const scenario of Object.keys(agents)) {
+    for (const { name, inputSchema } of hostedConfig(scenario, "https://tools.example.com").tools) {
+      if (!(name in contracts)) continue;
+      const [required, optional] = contracts[name];
+      assert.deepEqual(Object.keys(inputSchema.properties).sort(), [...required, ...optional].sort(), name);
+      assert.deepEqual([...inputSchema.required].sort(), [...required].sort(), name);
+    }
+  }
+});
+
+test("checkout link creation waits for a private preview and does not record a payment", () => {
+  const { systemPrompt } = hostedConfig("fund", "https://tools.example.com");
+  assert.match(systemPrompt, /private 1:1, preview the exact USD\s+amount, the member as payer and the fund as recipient in text, then wait for\s+CONFIRM in a later message in that chat\. Only then call create_contribution_link\s+with the previewed amount_cents/);
+  assert.match(systemPrompt, /no confirmed argument; do not call\s+it for a preview\. It returns a mock checkout link, not a recorded payment/);
+});
+
+test("hosted payment tools require private preview and identical arguments after confirmation", () => {
+  for (const scenario of Object.keys(agents)) {
+    const { systemPrompt } = hostedConfig(scenario, "https://tools.example.com");
+    assert.match(systemPrompt, /call with confirmed: false and wait for a successful preview\. Show the\s+exact USD amount, payer, recipient/);
+    assert.match(systemPrompt, /later message in the same\s+private chat can authorize re-calling the same tool with the same arguments except\s+for confirmed: true\. Do not preview again on the confirmation turn/);
   }
 });
 
@@ -32,9 +83,52 @@ test("the hosted fund prompt confirms a pending payout without previewing it aga
 
 test("the hosted trip prompt reconciles transfers and requires a successful preview", () => {
   const { systemPrompt } = hostedConfig("trip", "https://tools.example.com");
+  for (const name of [
+    "search_flight", "trivago_accommodation_search", "trivago_accommodation_radius_search",
+    "trivago_destination_price_trends", "search_experiences", "get_experience_details",
+    "web_search", "scrape_page",
+  ]) {
+    assert.match(systemPrompt, new RegExp(`\\b${name}\\b`));
+  }
+  assert.match(systemPrompt, /Share provider links so members can book for themselves\.\s+Never book, reserve, buy tickets, or pay\./);
+  assert.match(systemPrompt, /split_expense only\s+for an expense a member already paid/);
   assert.match(systemPrompt, /payer's total outgoing amount matches\s+what they owe and each recipient's total incoming amount matches what they're owed/);
   assert.match(systemPrompt, /ask for CONFIRM only after request_payment with confirmed: false\s+successfully returns a preview/);
   assert.match(systemPrompt, /If the tool is unavailable or the call fails, say\s+that the request was not recorded and do not ask for CONFIRM/);
+});
+
+test("the hosted trip prompt requires USD quotes, matching hotel occupancy, and plain text", () => {
+  const { systemPrompt } = hostedConfig("trip", "https://tools.example.com");
+  assert.match(systemPrompt, /Pass currency: "USD" to\s+Kiwi's search_flight and Trivago's hotel searches/);
+  assert.match(systemPrompt, /label it with that currency[\s\S]+never relabel it as USD/);
+  assert.match(systemPrompt, /two guests per room, rounding up[\s\S]+matching room count[\s\S]+total for all rooms and nights/);
+  assert.match(systemPrompt, /single-room or\s+nightly rate[\s\S]+full total is unverified/);
+  assert.match(systemPrompt, /plain text only: no emojis or Markdown/);
+});
+
+test("the hosted trip prompt batches searches and preserves caveats in its reply", () => {
+  const { systemPrompt } = hostedConfig("trip", "https://tools.example.com");
+  assert.match(systemPrompt, /bundle the requested searches into one delegated\s+task/);
+  assert.match(systemPrompt, /Carry every tool or worker caveat[\s\S]+including\s+unverified totals, currency and availability/);
+  assert.match(systemPrompt, /Never present an unconfirmed price\s+as a firm total/);
+  assert.match(systemPrompt, /A search for two rooms is not proof that a price covers both/);
+});
+
+test("the hosted trip prompt uses Kiwi's round-trip dates and quotes one exact itinerary", () => {
+  const { systemPrompt } = hostedConfig("trip", "https://tools.example.com");
+  assert.match(systemPrompt, /For round trips, pass both departureDate and returnDate to Kiwi's search_flight/);
+  assert.match(systemPrompt, /Quote the round-trip fare only if the itinerary includes both legs/);
+  assert.match(systemPrompt, /the round-trip fare is unverified and label any one-way fare as such/);
+  assert.match(systemPrompt, /Take the price, currency, stops and bookingUrl from the same itinerary/);
+  assert.match(systemPrompt, /Never\s+pair a fare with a different itinerary's link/);
+});
+
+test("the hosted trip prompt gives the worker valid Kiwi and Trivago argument shapes", () => {
+  const { systemPrompt } = hostedConfig("trip", "https://tools.example.com");
+  assert.match(systemPrompt, /Include the exact flight and hotel search arguments[\s\S]+in the worker request/);
+  assert.match(systemPrompt, /full adult count as the integer adults/);
+  assert.match(systemPrompt, /search_flight\(\{flyFrom: "BOS", flyTo: "ORD", departureDate: "05\/03\/2027",\s+returnDate: "08\/03\/2027", adults: 4, currency: "USD"\}\)/);
+  assert.match(systemPrompt, /trivago_accommodation_search\(\{query: "Palmer House Hilton",\s+arrival: "2027-03-05", departure: "2027-03-08", adults: 4, rooms: 2, currency: "USD"\}\)/);
 });
 
 test("signed webhook payment needs verified private context and survives a backend restart", async (t) => {
@@ -53,7 +147,7 @@ test("signed webhook payment needs verified private context and survives a backe
     await rm(dir, { recursive: true });
   });
   async function start() {
-    server = createToolServer(join(dir, "fund.sqlite"), { signingSecret: secret }, agents.fund.tools);
+    server = createToolServer(join(dir, "fund.sqlite"), { signingSecret: secret }, localScenarioTools.fund);
     await once(server.listen(0, "127.0.0.1"), "listening");
   }
   const payment = { person: "Alex", amountCents: 3000, pool: "fund" };
@@ -93,7 +187,7 @@ test("signed webhook payment needs verified private context and survives a backe
 });
 
 test("legacy Keiki webhook mode requires the deployment API key", async (t) => {
-  const server = createToolServer(":memory:", { apiKey: "test-key" }, agents.fund.tools);
+  const server = createToolServer(":memory:", { apiKey: "test-key" }, localScenarioTools.fund);
   await once(server.listen(0, "127.0.0.1"), "listening");
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const url = `http://127.0.0.1:${server.address().port}/tools/get_group`;

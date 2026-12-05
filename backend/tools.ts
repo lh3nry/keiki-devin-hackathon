@@ -58,3 +58,9 @@ export const tools = {
 };
 
 export type ToolName = keyof typeof tools;
+
+export const localScenarioTools = {
+  fund: ["get_group", "record_contribution", "get_balances", "request_payment", "send_payout"],
+  trip: ["get_group", "split_expense", "get_balances", "request_payment"],
+  santa: ["get_group", "draw_secret_santa", "request_payment", "purchase_gift"],
+} as const satisfies Record<string, readonly ToolName[]>;
