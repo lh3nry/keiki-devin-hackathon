@@ -22,7 +22,7 @@ const TOOLS: ToolSpec[] = [
     name: "create_contribution_link",
     summary: "Create a Stripe test-mode payment link for a contribution",
     description:
-      "Returns `url`, a short payment link on the fund's own domain that opens Stripe test-mode Checkout for `amount_cents` (whole USD, at least $1). Send `url` exactly as returned, by direct message to the payer only (send_direct_message), never in the group.",
+      "Returns `url`, a short payment link on the fund's own domain that opens Stripe test-mode Checkout for `amount_cents` (whole USD, at least $1). Usually the backend delivers the link to the payer's private chat itself and returns `sent_privately: true` with no url: then just say in the group that you sent it privately. If `url` is returned instead, send it exactly as returned by direct message to the payer only (send_direct_message), never in the group.",
     properties: {
       amount_cents: { type: "integer", minimum: 100, description: "Amount in US cents, e.g. 2000 for $20." },
     },

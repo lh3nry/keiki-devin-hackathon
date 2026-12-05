@@ -324,3 +324,63 @@ describe("OpenAPI spec for Keiki import", () => {
     }
   });
 });
+
+describe("Private payment link delivery", () => {
+  class NoticeKeiki implements KeikiService {
+    readonly isConfigured = true;
+    readonly notices: Array<{ phone: string; text: string }> = [];
+    outcome = "ran";
+    async notifyAgent(phone: string, text: string) {
+      this.notices.push({ phone, text });
+      return { delivered: true, status: 200, outcome: this.outcome };
+    }
+    verifyToolRequest(): boolean {
+      return true;
+    }
+  }
+
+  it("sends the link to the member's 1:1 chat and returns no url when the sender is a phone number", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "gf-private-link-"));
+    const dbPath = path.join(tmpDir, "db.json");
+    const db = new JsonFileDatabase(dbPath);
+    await db.init();
+    const keiki = new NoticeKeiki();
+    const app = createApp({
+      config: { ...makeConfig(dbPath), publicBaseUrl: "https://fund.example" },
+      db,
+      chain: new MockChainClient(),
+      stripe: new MockStripeService(),
+      keiki,
+    });
+    const server = app.listen(0);
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    const { port } = server.address() as { port: number };
+    const call = async (sender: string) => {
+      const res = await fetch(`http://127.0.0.1:${port}/tools/create_contribution_link`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sender_id: sender, amount_cents: 5000 }),
+      });
+      return (await res.json()) as Record<string, any>;
+    };
+    try {
+      const privateRes = await call("+15551234567");
+      assert.equal(privateRes.sent_privately, true);
+      assert.equal(privateRes.url, undefined);
+      assert.equal(keiki.notices[0].phone, "+15551234567");
+      assert.match(keiki.notices[0].text, new RegExp(`https://fund.example/pay/${privateRes.request_id}`));
+
+      keiki.outcome = "unavailable";
+      const fallback = await call("+15551234567");
+      assert.match(fallback.url, /^https:\/\/fund\.example\/pay\//);
+
+      const byName = await call("Alice");
+      assert.ok(byName.url);
+      assert.equal(keiki.notices.length, 2);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await db.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
