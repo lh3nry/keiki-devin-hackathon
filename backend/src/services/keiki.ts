@@ -14,7 +14,7 @@ export interface NoticeResult {
 
 export interface KeikiService {
   readonly isConfigured: boolean;
-  notifyAgent(conversationId: string, text: string): Promise<NoticeResult>;
+  notifyAgent(conversationId: string, text: string, agentId?: string): Promise<NoticeResult>;
   verifyToolRequest(req: Request): boolean;
 }
 
@@ -35,12 +35,16 @@ export class HttpKeikiService implements KeikiService {
     return Boolean(this.apiKey && this.agentId);
   }
 
-  async notifyAgent(conversationId: string, text: string): Promise<NoticeResult> {
-    if (!this.apiKey || !this.agentId) {
+  async notifyAgent(
+    conversationId: string,
+    text: string,
+    agentId = this.agentId,
+  ): Promise<NoticeResult> {
+    if (!this.apiKey || !agentId) {
       return { delivered: false };
     }
 
-    const url = `${this.apiBaseUrl}/api/v1/developer/agents/${encodeURIComponent(this.agentId)}/notice`;
+    const url = `${this.apiBaseUrl}/api/v1/developer/agents/${encodeURIComponent(agentId)}/notice`;
     const res = await fetch(url, {
       method: "POST",
       headers: {

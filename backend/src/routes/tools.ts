@@ -762,7 +762,7 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
     asyncHandler(async (req, res) => {
       const ctx = extractToolContext(req, false);
       const body = (req.body ?? {}) as {
-        context?: { internal?: boolean; channel?: { isDirect?: boolean } };
+        context?: { internal?: boolean; agentId?: string; channel?: { isDirect?: boolean } };
       };
       if (body.context?.internal === true || req.header("x-orchid-internal") === "true") {
         throw new HttpError(403, "Relays are not sent from steered or test turns.");
@@ -777,16 +777,20 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
 
       const senderId = ctx.senderId || ctx.conversationId;
       const memberSenderId = config.senderAliases[senderId] ?? senderId;
-      const groupMemberships = (await db.listMembers())
+      const agentId = body.context?.agentId ?? config.keikiAgentId;
+      const scenarioGroup = agentId ? config.scenarioGroups[agentId] : undefined;
+      const member = (await db.listMembers())
         .filter(
           (m) =>
             m.keikiSenderId === memberSenderId &&
             !m.leftGroupAt &&
-            ![ctx.conversationId, senderId, memberSenderId].includes(m.conversationId),
+            (scenarioGroup
+              ? m.conversationId === scenarioGroup
+              : ![ctx.conversationId, senderId, memberSenderId].includes(m.conversationId)),
         )
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      const member = groupMemberships[0];
-      if (!member) {
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+      const groupConversationId = scenarioGroup ?? member?.conversationId;
+      if (!groupConversationId) {
         throw new HttpError(403, "This sender is not a member of any fund group, so nothing was relayed.");
       }
 
@@ -799,12 +803,13 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
       }
 
       lastRelayAt.set(memberSenderId, Date.now());
-      const name = member.displayName ?? ctx.displayName ?? "a member";
+      const name = member?.displayName ?? ctx.displayName ?? "a member";
       let result: { outcome?: string; error?: string };
       try {
         result = await keiki.notifyAgent(
-          member.conversationId,
+          groupConversationId,
           `Relay from ${name}, sent from their 1:1 chat: ${parsed.data.text}`,
+          agentId,
         );
       } catch (err) {
         result = { outcome: "unavailable", error: (err as Error).message };
@@ -812,7 +817,7 @@ export function createToolsRouter(deps: ToolsRouterDeps): Router {
 
       res.json({
         outcome: result.outcome ?? "unavailable",
-        group_conversation_id: member.conversationId,
+        group_conversation_id: groupConversationId,
         ...(result.error ? { error: result.error } : {}),
       });
     }),

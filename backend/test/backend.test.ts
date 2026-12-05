@@ -57,10 +57,10 @@ class FakeStripeService implements StripeService {
 
 class FakeKeikiService implements KeikiService {
   readonly isConfigured = true;
-  readonly notices: Array<{ conversationId: string; text: string }> = [];
+  readonly notices: Array<{ conversationId: string; text: string; agentId?: string }> = [];
 
-  async notifyAgent(conversationId: string, text: string) {
-    this.notices.push({ conversationId, text });
+  async notifyAgent(conversationId: string, text: string, agentId?: string) {
+    this.notices.push({ conversationId, text, agentId });
     return { delivered: true, status: 200 };
   }
 
@@ -85,6 +85,7 @@ function makeTestConfig(dbFilePath: string): AppConfig {
     adminSenderIds: new Set(["admin_1"]),
     senderAliases: { "henry@example.com": "+15550001111" },
     keikiEventsSecret: "whsec_test",
+    scenarioGroups: { agent_trip: "imsg:chat:trip" },
     chainMode: "mock",
     sepoliaRpcUrl: "http://127.0.0.1:8545",
     explorerTxBaseUrl: "https://sepolia.etherscan.io/tx/",
@@ -421,6 +422,7 @@ describe("End-to-end HTTP flows", () => {
       {
         conversationId: "imsg:chat:group1",
         text: "Relay from Henry, sent from their 1:1 chat: I'm adding $50 next week",
+        agentId: undefined,
       },
     ]);
 
@@ -442,6 +444,15 @@ describe("End-to-end HTTP flows", () => {
     assert.ok(await db.getMemberByKeikiSenderId("+15556667777", "imsg:chat:group3"));
     assert.equal((await relay(direct, "x".repeat(501))).status, 400);
     assert.equal(keiki.notices.length, before + 1);
+
+    // A scenario agent with a configured group relays any 1:1 contact there, no membership needed
+    const trip = await relay({ phone: "+15558880000", agentId: "agent_trip" }, "count me in");
+    assert.equal(trip.status, 200);
+    assert.deepEqual(keiki.notices.at(-1), {
+      conversationId: "imsg:chat:trip",
+      text: "Relay from a member, sent from their 1:1 chat: count me in",
+      agentId: "agent_trip",
+    });
   });
 });
 

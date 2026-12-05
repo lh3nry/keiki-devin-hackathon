@@ -47,6 +47,7 @@ function makeConfig(dbFilePath: string, overrides: Partial<AppConfig> = {}): App
     keikiApiBaseUrl: "https://api.onkeiki.com",
     adminSenderIds: new Set(["admin_1"]),
     senderAliases: {},
+    scenarioGroups: {},
     chainMode: "mock",
     sepoliaRpcUrl: "http://127.0.0.1:8545",
     explorerTxBaseUrl: "https://sepolia.etherscan.io/tx/",
