@@ -456,3 +456,25 @@ describe("Auto-allocation after a Stripe payment", () => {
     }
   });
 });
+
+describe("Group recap delivery", () => {
+  it("falls back to a notice to the group when the messaging API rejects the target", async () => {
+    const { postToGroup } = await import("../src/routes/stripe-webhook.js");
+    const notices: Array<{ to: string; text: string }> = [];
+    const keiki: KeikiService = {
+      isConfigured: true,
+      async notifyAgent(to: string, text: string) {
+        notices.push({ to, text });
+        return { delivered: true, status: 200, outcome: "ran" };
+      },
+      async startConversation() {},
+      async sendMessage() {
+        throw new Error('Keiki message failed (400): {"code":"invalid_target"}');
+      },
+      verifyToolRequest: () => true,
+    };
+    await postToGroup(keiki, "imsg:chat:chat_1", "…6400 added $20.00 to the fund.", "alloc-1");
+    assert.equal(notices[0].to, "imsg:chat:chat_1");
+    assert.match(notices[0].text, /word for word: "…6400 added \$20\.00 to the fund\."/);
+  });
+});
