@@ -279,12 +279,15 @@ npm run build
 
 For a hosted hookup, run one backend instance per agent with its own persistent
 SQLite file and scenario (`fund`, `trip` or `santa`). Copy `.env.example` to the
-ignored `.env`, configure that agent's signing secret and run
+ignored `.env`, configure that agent's signing secret (or the deployment's
+Keiki API key for legacy tool webhooks) and run
 `node --env-file=.env dist/backend/server.js`. Register only the tools returned
 by `hostedConfig` for that scenario, using a public HTTPS origin. The endpoints
-require signed requests and take confirmation text and message identity only
-from the platform context, never from tool arguments. Before enabling live tools,
-verify that the deployed signed payload includes the conversation identity
+authenticate requests using Keiki's HMAC signature or the legacy
+`X-Orchid-Api-Key` header. Setting `KEIKI_SIGNING_SECRET` selects HMAC mode with
+no API-key fallback. The tools take confirmation text and message identity only
+from the authenticated platform context, never from tool arguments. Before
+enabling live tools, verify that the deployed payload includes the conversation identity
 (`context.phone`) and, for 1:1s, `context.channel.isDirect`, `messageId` and
 `inboundText`. Payment calls reject missing 1:1 or message evidence.
 

@@ -40,7 +40,7 @@ test("signed webhook payment needs verified private context and survives a backe
     await rm(dir, { recursive: true });
   });
   async function start() {
-    server = createToolServer(join(dir, "fund.sqlite"), secret, agents.fund.tools);
+    server = createToolServer(join(dir, "fund.sqlite"), { signingSecret: secret }, agents.fund.tools);
     await once(server.listen(0, "127.0.0.1"), "listening");
   }
   const payment = { person: "Alex", amountCents: 3000, pool: "fund" };
@@ -76,6 +76,20 @@ test("signed webhook payment needs verified private context and survives a backe
   assert.equal((await call("record_contribution", preview, first))[1].status, "confirmation_required");
   assert.match((await call("record_contribution", confirm, second))[1].error, /preview/);
   assert.equal((await call("get_balances", {}, second))[1].balanceCents.fund, 3000);
+});
+
+test("legacy Keiki webhook mode requires the deployment API key", async (t) => {
+  const server = createToolServer(":memory:", { apiKey: "test-key" }, agents.fund.tools);
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}/tools/get_group`;
+  const body = JSON.stringify({ input: {}, context: { phone: "test:group" } });
+  for (const [key, status] of [[undefined, 401], ["fake-key", 401], ["test-key", 200]]) {
+    const headers = key ? { "X-Orchid-Api-Key": key } : {};
+    const response = await fetch(url, { method: "POST", body, headers });
+    assert.equal(response.status, status);
+    await response.json();
+  }
 });
 
 test("Secret Santa draw never returns the assignment list to the model", async () => {

@@ -19,18 +19,29 @@ const envelope = z.object({
   }),
 });
 
-function verified(request: IncomingMessage, raw: Buffer, secret: string) {
+type ToolAuth = { signingSecret: string } | { apiKey: string };
+
+function verified(request: IncomingMessage, raw: Buffer, auth: ToolAuth) {
+  if ("apiKey" in auth) {
+    const key = request.headers["x-orchid-api-key"];
+    if (typeof key !== "string") return false;
+    const received = Buffer.from(key);
+    const expected = Buffer.from(auth.apiKey);
+    return received.length === expected.length && timingSafeEqual(received, expected);
+  }
   const timestamp = request.headers["x-keiki-timestamp"];
   const signature = request.headers["x-keiki-signature"];
   if (typeof timestamp !== "string" || !/^\d{10}$/.test(timestamp) ||
       Math.abs(Date.now() / 1000 - Number(timestamp)) > 300 ||
       typeof signature !== "string" || !/^sha256=[0-9a-f]{64}$/i.test(signature)) return false;
-  const expected = createHmac("sha256", secret).update(timestamp + ".").update(raw).digest();
+  const expected = createHmac("sha256", auth.signingSecret).update(timestamp + ".").update(raw).digest();
   return timingSafeEqual(expected, Buffer.from(signature.slice(7), "hex"));
 }
 
-export function createToolServer(path: string, secret: string, allowedTools: readonly ToolName[]) {
-  if (!secret) throw new Error("Set KEIKI_SIGNING_SECRET.");
+export function createToolServer(path: string, auth: ToolAuth, allowedTools: readonly ToolName[]) {
+  if (!("apiKey" in auth ? auth.apiKey : auth.signingSecret)) {
+    throw new Error("Set KEIKI_SIGNING_SECRET or KEIKI_API_KEY for tool authentication.");
+  }
   const db = new DatabaseSync(path);
   db.exec("CREATE TABLE IF NOT EXISTS ledgers (thread TEXT PRIMARY KEY, state TEXT NOT NULL)");
   const read = db.prepare("SELECT state FROM ledgers WHERE thread = ?");
@@ -71,7 +82,7 @@ export function createToolServer(path: string, secret: string, allowedTools: rea
         chunks.push(chunk);
       }
       const raw = Buffer.concat(chunks);
-      if (!verified(request, raw, secret)) return send(401, { error: "Invalid Keiki signature." });
+      if (!verified(request, raw, auth)) return send(401, { error: "Invalid Keiki webhook credentials." });
       return send(200, dispatch(name, JSON.parse(raw.toString("utf8"))));
     } catch (error) {
       return send(400, { error: error instanceof Error && !("code" in error) ? error.message : "The tool call failed." });
@@ -88,6 +99,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   if (!agent) throw new Error("Set GROUP_PAYMENTS_SCENARIO to fund, trip or santa.");
   const path = process.env.GROUP_PAYMENTS_DB;
   if (!path) throw new Error("Set GROUP_PAYMENTS_DB to a persistent SQLite file.");
-  createToolServer(path, process.env.KEIKI_SIGNING_SECRET ?? "", agent.tools)
-    .listen(Number(process.env.PORT ?? 8787), "0.0.0.0");
+  const signingSecret = process.env.KEIKI_SIGNING_SECRET;
+  const auth = signingSecret ? { signingSecret } : { apiKey: process.env.KEIKI_API_KEY ?? "" };
+  createToolServer(path, auth, agent.tools).listen(Number(process.env.PORT ?? 8787), "0.0.0.0");
 }
