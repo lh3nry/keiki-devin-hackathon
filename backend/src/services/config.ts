@@ -159,9 +159,9 @@ export function loadConfig(): AppConfig {
     stripeSecretKey: process.env.STRIPE_SECRET_KEY || undefined,
     stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET || undefined,
     stripeSuccessUrl:
-      process.env.STRIPE_SUCCESS_URL ??
+      process.env.STRIPE_SUCCESS_URL ||
       `${publicBaseUrl}/stripe/success?session_id={CHECKOUT_SESSION_ID}`,
-    stripeCancelUrl: process.env.STRIPE_CANCEL_URL ?? `${publicBaseUrl}/stripe/cancel`,
+    stripeCancelUrl: process.env.STRIPE_CANCEL_URL || `${publicBaseUrl}/stripe/cancel`,
     minContributionCents: Number(process.env.MIN_CONTRIBUTION_CENTS ?? 100),
     maxContributionCents: Number(process.env.MAX_CONTRIBUTION_CENTS ?? 1_000_000),
     keikiApiBaseUrl: (process.env.KEIKI_API_BASE_URL ?? "https://api.onkeiki.com").replace(/\/+$/, ""),
