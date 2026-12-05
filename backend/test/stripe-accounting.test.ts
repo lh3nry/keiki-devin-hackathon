@@ -25,6 +25,8 @@ class RecordingKeikiService implements KeikiService {
     return { delivered: true, status: 200 };
   }
 
+  async startConversation() {}
+
   async sendMessage() {}
 
 
@@ -217,7 +219,7 @@ describe("Stripe lifecycle events, limits, and checkout pages", () => {
   it("handles expired sessions, async payments, refunds (pending & allocated), and disputes", async () => {
     // Create link and expire it
     const link1 = await postTool("create_contribution_link", {
-      ctx: { channel: { userId: "carol", conversationId: "tg:life", userName: "Carol" } },
+      ctx: { channel: { userId: "+15550000003", conversationId: "tg:life", userName: "Carol" } },
       input: { amount_cents: 2000 },
     });
     assert.equal(link1.status, 200);
@@ -238,7 +240,7 @@ describe("Stripe lifecycle events, limits, and checkout pages", () => {
     assert.equal(reqAfter?.status, "expired");
 
     // Unpaid async checkout should NOT settle until async_payment_succeeded
-    const carol = (await db.getMemberByKeikiSenderId("carol", "tg:life"))!;
+    const carol = (await db.getMemberByKeikiSenderId("+15550000003", "tg:life"))!;
     await sendWebhook({
       id: "evt_unpaid_1",
       type: "checkout.session.completed",
