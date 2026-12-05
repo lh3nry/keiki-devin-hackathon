@@ -97,6 +97,16 @@ test("the hosted trip prompt reconciles transfers and requires a successful prev
   assert.match(systemPrompt, /If the tool is unavailable or the call fails, say\s+that the request was not recorded and do not ask for CONFIRM/);
 });
 
+test("the hosted trip prompt requires tool-backed writes and authoritative net balances", () => {
+  const { systemPrompt } = hostedConfig("trip", "https://tools.example.com");
+  assert.match(systemPrompt, /Before split_expense, if the roster is unknown or differs from\s+the requested roster, call get_group with the group name and members\. Proceed\s+only if the returned roster matches/);
+  assert.match(systemPrompt, /Never say you recorded, split, requested, or paid anything unless the corresponding\s+tool call succeeded in this turn and its result confirms that action/);
+  assert.match(systemPrompt, /If a needed\s+tool has not been called, call it first\. A preview is not a completed action/);
+  assert.match(systemPrompt, /Report net balances only from the latest get_balances trip_net\s+output/);
+  assert.match(systemPrompt, /Convert each amount_cents to USD by dividing by 100; a positive amount\s+means the person is owed, a negative amount means they owe, and zero means settled/);
+  assert.match(systemPrompt, /Never recompute net balances by hand/);
+});
+
 test("the hosted trip prompt requires USD quotes, matching hotel occupancy, and plain text", () => {
   const { systemPrompt } = hostedConfig("trip", "https://tools.example.com");
   assert.match(systemPrompt, /Pass currency: "USD" to\s+Kiwi's search_flight and Trivago's hotel searches/);
