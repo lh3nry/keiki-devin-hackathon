@@ -1,0 +1,33 @@
+{
+  "name": "group-payments",
+  "version": "0.0.0",
+  "type": "module",
+  "imports": {
+    "#*": "./agent/*",
+    "#evals/*": "./evals/*"
+  },
+  "scripts": {
+    "build": "eve build",
+    "deploy": "eve deploy",
+    "dev": "eve dev",
+    "eval": "eve eval",
+    "start": "eve start",
+    "test": "node --test",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@onkeiki/eve": "0.1.7",
+    "@vercel/connect": "2.5.2",
+    "ai": "^7.0.137",
+    "eve": "0.91.0",
+    "zod": "4.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "24.x",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": "24.x"
+  }
+
+}
