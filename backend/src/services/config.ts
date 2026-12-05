@@ -164,7 +164,7 @@ export function loadConfig(): AppConfig {
     stripeCancelUrl: process.env.STRIPE_CANCEL_URL || `${publicBaseUrl}/stripe/cancel`,
     minContributionCents: Number(process.env.MIN_CONTRIBUTION_CENTS ?? 100),
     maxContributionCents: Number(process.env.MAX_CONTRIBUTION_CENTS ?? 1_000_000),
-    keikiApiBaseUrl: (process.env.KEIKI_API_BASE_URL ?? "https://api.onkeiki.com").replace(/\/+$/, ""),
+    keikiApiBaseUrl: (process.env.KEIKI_API_BASE_URL || "https://onkeiki.com").replace(/\/+$/, ""),
     keikiApiKey: process.env.KEIKI_API_KEY || undefined,
     keikiAgentId: process.env.KEIKI_AGENT_ID || undefined,
     keikiWebhookSecret: process.env.KEIKI_WEBHOOK_SECRET || undefined,

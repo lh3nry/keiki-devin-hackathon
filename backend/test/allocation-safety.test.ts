@@ -49,7 +49,7 @@ function makeConfig(dbFilePath: string): AppConfig {
     stripeCancelUrl: "http://localhost:3000/stripe/cancel",
     minContributionCents: 100,
     maxContributionCents: 50_000,
-    keikiApiBaseUrl: "https://api.onkeiki.com",
+    keikiApiBaseUrl: "https://onkeiki.com",
     adminSenderIds: new Set(),
     chainMode: "mock",
     sepoliaRpcUrl: "http://127.0.0.1:8545",
@@ -282,6 +282,37 @@ describe("Explicit harvest after an outside harvest", () => {
       assert.equal((await db.getMemberById(a.id))!.accruedYieldMicroUsdc, "2000000");
       assert.equal(await db.getLastOnchainNav(), "102000000");
     } finally {
+      await db.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("OpenAPI spec for Keiki import", () => {
+  it("serves get_vault_state without auth, pointing at PUBLIC_BASE_URL", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "gf-openapi-"));
+    const dbPath = path.join(tmpDir, "db.json");
+    const db = new JsonFileDatabase(dbPath);
+    await db.init();
+    const app = createApp({
+      config: { ...makeConfig(dbPath), publicBaseUrl: "https://fund.example" },
+      db,
+      chain: new MockChainClient(),
+      stripe: new MockStripeService(),
+      keiki: new SilentKeiki(),
+    });
+    const server = app.listen(0);
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    const addr = server.address() as { port: number };
+    try {
+      const res = await fetch(`http://127.0.0.1:${addr.port}/openapi.json`);
+      assert.equal(res.status, 200);
+      const spec = (await res.json()) as any;
+      assert.equal(spec.servers[0].url, "https://fund.example");
+      assert.equal(spec.paths["/tools/get_vault_state"].post.operationId, "get_vault_state");
+      assert.equal(spec.components.securitySchemes.keikiSecret.name, "x-keiki-secret");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
       await db.close();
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

@@ -1,6 +1,7 @@
 import cors from "cors";
 import express, { type Express, type Request } from "express";
 import type { Database } from "./db/index.js";
+import { buildOpenApiSpec } from "./routes/openapi.js";
 import { createStripeWebhookRouter } from "./routes/stripe-webhook.js";
 import { createToolsRouter } from "./routes/tools.js";
 import type { ChainClient } from "./services/chain.js";
@@ -54,6 +55,10 @@ export function createApp(deps: AppDependencies): Express {
         chain: deps.chain.isConfigured,
       },
     });
+  });
+
+  app.get("/openapi.json", (_req, res) => {
+    res.json(buildOpenApiSpec(deps.config.publicBaseUrl));
   });
 
   app.get("/stripe/success", (_req, res) => {

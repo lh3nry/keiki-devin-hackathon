@@ -79,7 +79,7 @@ function makeTestConfig(dbFilePath: string): AppConfig {
     stripeCancelUrl: "https://example.com/cancel",
     minContributionCents: 100,
     maxContributionCents: 1_000_000,
-    keikiApiBaseUrl: "https://api.onkeiki.com",
+    keikiApiBaseUrl: "https://onkeiki.com",
     adminSenderIds: new Set(["admin_1"]),
     chainMode: "mock",
     sepoliaRpcUrl: "http://127.0.0.1:8545",
