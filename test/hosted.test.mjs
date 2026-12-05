@@ -63,7 +63,8 @@ test("signed webhook payment needs verified private context and survives a backe
   assert.equal((await call("record_contribution", preview, first, { signed: false }))[0], 401);
   assert.equal((await call("record_contribution", preview, first, { age: 301 }))[0], 401);
   assert.equal((await call("split_expense", {}, first))[0], 404);
-  for (const channel of [{ ...first, isDirect: false }, { ...first, isDirect: undefined }]) {
+  assert.equal((await call("get_group", {}, "slack"))[0], 200);
+  for (const channel of [{ ...first, isDirect: false }, { ...first, isDirect: undefined }, "slack"]) {
     assert.match((await call("record_contribution", preview, channel))[1].error, /private 1:1/);
   }
   assert.equal((await call("record_contribution", preview, first))[1].status, "confirmation_required");
@@ -83,7 +84,7 @@ test("legacy Keiki webhook mode requires the deployment API key", async (t) => {
   await once(server.listen(0, "127.0.0.1"), "listening");
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const url = `http://127.0.0.1:${server.address().port}/tools/get_group`;
-  const body = JSON.stringify({ input: {}, context: { phone: "test:group" } });
+  const body = JSON.stringify({ input: {}, context: { phone: "test:group", channel: "slack" } });
   for (const [key, status] of [[undefined, 401], ["fake-key", 401], ["test-key", 200]]) {
     const headers = key ? { "X-Orchid-Api-Key": key } : {};
     const response = await fetch(url, { method: "POST", body, headers });

@@ -11,11 +11,11 @@ const envelope = z.object({
   input: z.record(z.string(), z.unknown()),
   context: z.object({
     phone: z.string().min(1),
-    channel: z.object({
+    channel: z.union([z.string().min(1), z.object({
       isDirect: z.boolean().optional(),
       messageId: z.string().min(1).optional(),
       inboundText: z.string().optional(),
-    }).optional(),
+    })]).optional(),
   }),
 });
 
@@ -49,14 +49,15 @@ export function createToolServer(path: string, auth: ToolAuth, allowedTools: rea
 
   function dispatch(name: ToolName, body: unknown) {
     const { input, context } = envelope.parse(body);
+    const channel = typeof context.channel === "object" ? context.channel : undefined;
     db.exec("BEGIN IMMEDIATE");
     try {
       const row = read.get(context.phone);
       const state = row ? JSON.parse(String(row.state)) as LedgerState : initialLedger();
       const result = tools[name].run(new MockLedger(state), input, {
-        direct: context.channel?.isDirect === true,
-        id: context.channel?.messageId,
-        reply: context.channel?.inboundText,
+        direct: channel?.isDirect === true,
+        id: channel?.messageId,
+        reply: channel?.inboundText,
       });
       save.run(context.phone, JSON.stringify(state));
       db.exec("COMMIT");
